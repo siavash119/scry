@@ -589,6 +589,41 @@ pub fn user_home_dir() -> Option<PathBuf> {
     dirs::home_dir()
 }
 
+/// Maximum safe Unix domain socket path length (leaving headroom under macOS `SUN_LEN = 104`).
+const MAX_UNIX_SOCKET_PATH_BYTES: usize = 96;
+
+fn resolve_runtime_socket_path(
+    runtime_dir: Option<&Path>,
+    data_dir: &Path,
+    cache_dir: &Path,
+    app_id: &str,
+    toolkit_id: &str,
+) -> PathBuf {
+    let filename = format_socket_filename(app_id, toolkit_id);
+    if let Some(rt) = runtime_dir {
+        return rt.join(app_id).join(filename);
+    }
+    let primary = data_dir.join("run").join(&filename);
+    if primary.as_os_str().len() <= MAX_UNIX_SOCKET_PATH_BYTES {
+        return primary;
+    }
+    let compact_cache = cache_dir.join("r").join(&filename);
+    if compact_cache.as_os_str().len() <= MAX_UNIX_SOCKET_PATH_BYTES {
+        return compact_cache;
+    }
+    let short_name = {
+        let tid = toolkit_id.trim();
+        let eff = if tid.is_empty() { DEFAULT_TOOLKIT_ID } else { tid };
+        let short_tid: String = eff.chars().take(6).collect();
+        format!("{short_tid}.sock")
+    };
+    let short_cache = cache_dir.join("r").join(&short_name);
+    if short_cache.as_os_str().len() <= MAX_UNIX_SOCKET_PATH_BYTES {
+        return short_cache;
+    }
+    std::env::temp_dir().join(format!("{app_id}-{short_name}"))
+}
+
 fn resolve_os_dirs(app_id: &str, toolkit_id: &str) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
     let fallback_base = std::env::temp_dir().join(format!("{app_id}-fallback"));
     let config_dir = dirs::config_dir()
@@ -600,10 +635,14 @@ fn resolve_os_dirs(app_id: &str, toolkit_id: &str) -> (PathBuf, PathBuf, PathBuf
     let cache_dir = dirs::cache_dir()
         .unwrap_or_else(|| fallback_base.join("cache"))
         .join(app_id);
-    let socket_dir = dirs::runtime_dir()
-        .map(|d| d.join(app_id))
-        .unwrap_or_else(|| data_dir.join("run"));
-    let socket_path = socket_dir.join(format_socket_filename(app_id, toolkit_id));
+    let runtime_dir = dirs::runtime_dir();
+    let socket_path = resolve_runtime_socket_path(
+        runtime_dir.as_deref(),
+        &data_dir,
+        &cache_dir,
+        app_id,
+        toolkit_id,
+    );
     (config_dir, data_dir, cache_dir, socket_path)
 }
 
@@ -797,7 +836,7 @@ pub fn launch_external_url(url: &str, explicit_browser_cmd: Option<&str>) -> boo
         #[cfg(target_os = "macos")]
         let mut cmd = {
             let mut c = std::process::Command::new("open");
-            c.args(["--", &validated]);
+            c.arg(&validated);
             c
         };
         #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -1639,5 +1678,19 @@ mod tests {
                 "expected launch_external_url to reject {bad:?}"
             );
         }
+    }
+
+    #[test]
+    fn resolve_runtime_socket_path_guards_macos_sun_len_when_runtime_dir_missing() {
+        let long_data_dir =
+            PathBuf::from("/Users/very-long-macos-username/Library/Application Support/scry-chan");
+        let cache_dir = PathBuf::from("/Users/very-long-macos-username/Library/Caches/scry-chan");
+        let sock = resolve_runtime_socket_path(None, &long_data_dir, &cache_dir, "scry-chan", "iced");
+        assert!(
+            sock.as_os_str().len() <= MAX_UNIX_SOCKET_PATH_BYTES,
+            "fallback socket path must stay <= {MAX_UNIX_SOCKET_PATH_BYTES} bytes for macOS SUN_LEN, got {} ({})",
+            sock.as_os_str().len(),
+            sock.display()
+        );
     }
 }

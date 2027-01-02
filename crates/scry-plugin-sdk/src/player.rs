@@ -7,7 +7,9 @@ use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
 
 use crate::cookies::SharedCookieStore;
-use crate::verified_io::{verify_media_payload, write_atomic_0600};
+use crate::verified_io::{
+    create_exclusive_random_dir_0700, verify_media_payload, write_atomic_0600,
+};
 
 const MAX_YTDLP_MEDIA_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_YTDLP_FILESIZE_ARG: &str = "256M";
@@ -52,6 +54,43 @@ fn is_remote_http_url(target: &str) -> bool {
         || target
             .get(..8)
             .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
+}
+
+/// Normalizes a local relative filename starting with `-` (e.g. `"-video.mp4"`) to `"./-video.mp4"`
+/// so no media player or wrapper script can interpret it as a CLI flag.
+fn normalize_local_player_target(target: &str) -> std::borrow::Cow<'_, str> {
+    if !is_remote_http_url(target) && target.starts_with('-') {
+        std::borrow::Cow::Owned(format!("./{target}"))
+    } else {
+        std::borrow::Cow::Borrowed(target)
+    }
+}
+
+fn program_basename_lower(program: &str) -> String {
+    let base = Path::new(program)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(program);
+    let lower = base.to_ascii_lowercase();
+    lower.strip_suffix(".exe").unwrap_or(&lower).to_string()
+}
+
+fn is_known_getopt_media_player(program: &str, extra_args: &[&str]) -> bool {
+    match program_basename_lower(program).as_str() {
+        "mpv" | "vlc" | "celluloid" | "haruna" | "totem" => true,
+        "gio" => extra_args.first().copied() == Some("open"),
+        _ => false,
+    }
+}
+
+fn build_custom_player_args(program: &str, extra_args: &[&str], target: &str) -> Vec<String> {
+    let effective_target = normalize_local_player_target(target);
+    let mut args: Vec<String> = extra_args.iter().map(|s| (*s).to_string()).collect();
+    if is_known_getopt_media_player(program, extra_args) && !extra_args.contains(&"--") {
+        args.push("--".to_string());
+    }
+    args.push(effective_target.into_owned());
+    args
 }
 
 /// Launcher for opening video, audio, or external media targets in the user's native OS player,
@@ -119,8 +158,9 @@ impl ExternalMediaPlayer {
                     return Ok(());
                 }
                 let extra_args: Vec<&str> = parts.collect();
+                let final_args = build_custom_player_args(program, &extra_args, target);
                 let mut cmd = Command::new(program);
-                cmd.args(&extra_args).arg("--").arg(target);
+                cmd.args(&final_args);
                 if is_remote_http_url(target) {
                     apply_proxy_env_to_command(&mut cmd, &self.proxy_policy);
                 }
@@ -214,12 +254,15 @@ impl ExternalMediaPlayer {
                     return Ok(());
                 }
                 let extra_args: Vec<&str> = parts.collect();
+                let safe_media = normalize_local_player_target(media_target);
+                let mut cmd = Command::new(program);
+                cmd.args(&extra_args).args(&sound_args);
+                if !extra_args.contains(&"--") {
+                    cmd.arg("--");
+                }
+                cmd.arg(safe_media.as_ref());
                 if is_sandboxed {
-                    let status = Command::new(program)
-                        .args(&extra_args)
-                        .args(&sound_args)
-                        .arg("--")
-                        .arg(media_target)
+                    let status = cmd
                         .status()
                         .map_err(|e| format!("Failed to launch media player '{program}': {e}"))?;
                     return if status.success() {
@@ -230,11 +273,7 @@ impl ExternalMediaPlayer {
                         ))
                     };
                 }
-                return Command::new(program)
-                    .args(&extra_args)
-                    .args(&sound_args)
-                    .arg("--")
-                    .arg(media_target)
+                return cmd
                     .spawn()
                     .map(|_| ())
                     .map_err(|e| format!("Failed to launch media player '{program}': {e}"));
@@ -353,7 +392,7 @@ pub fn open_url_in_native_media_player_with_proxy(
             if let Some(prog) = parts.next() {
                 let args: Vec<&str> = parts.collect();
                 let mut cmd = Command::new(prog);
-                cmd.args(&args).arg("--").arg(target);
+                cmd.args(&args).arg(target);
                 apply_proxy_env_to_command(&mut cmd, proxy_policy);
                 if cmd.spawn().is_ok() {
                     return Ok(());
@@ -375,7 +414,11 @@ pub fn open_url_in_native_media_player_with_proxy(
     {
         for fallback_prog in ["iina", "mpv", "vlc"] {
             let mut cmd = Command::new(fallback_prog);
-            cmd.arg("--").arg(target);
+            if fallback_prog == "iina" {
+                cmd.arg(target);
+            } else {
+                cmd.arg("--").arg(target);
+            }
             apply_proxy_env_to_command(&mut cmd, proxy_policy);
             if cmd.spawn().is_ok() {
                 return Ok(());
@@ -431,8 +474,9 @@ pub fn open_native_media_player_with_proxy(
 
     #[cfg(target_os = "macos")]
     {
+        let safe_target = normalize_local_player_target(target);
         let mut cmd = Command::new("open");
-        cmd.arg("--").arg(target);
+        cmd.arg(safe_target.as_ref());
         if apply_proxy {
             apply_proxy_env_to_command(&mut cmd, proxy_policy);
         }
@@ -442,19 +486,20 @@ pub fn open_native_media_player_with_proxy(
 
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
+        let safe_target = normalize_local_player_target(target);
         let mut xdg = Command::new("xdg-open");
-        xdg.arg(target);
+        xdg.arg(safe_target.as_ref());
         if apply_proxy {
             apply_proxy_env_to_command(&mut xdg, proxy_policy);
         }
         let mut gio = Command::new("gio");
-        gio.args(["open", "--", target]);
+        gio.args(["open", "--", safe_target.as_ref()]);
         if apply_proxy {
             apply_proxy_env_to_command(&mut gio, proxy_policy);
         }
         if xdg.spawn().is_err() && gio.spawn().is_err() {
             let mut mpv = Command::new("mpv");
-            mpv.arg("--").arg(target);
+            mpv.arg("--").arg(safe_target.as_ref());
             if apply_proxy {
                 apply_proxy_env_to_command(&mut mpv, proxy_policy);
             }
@@ -503,74 +548,6 @@ fn resolve_ephemeral_runtime_base_dir() -> PathBuf {
         }
     }
     std::env::temp_dir()
-}
-
-fn create_exclusive_random_dir_0700(
-    base: &Path,
-    prefix: &str,
-    seq_counter: &AtomicU64,
-) -> Result<PathBuf, String> {
-    use std::collections::hash_map::RandomState;
-    use std::hash::BuildHasher;
-
-    if !base.exists() {
-        std::fs::create_dir_all(base)
-            .map_err(|e| format!("Failed to create base directory {}: {e}", base.display()))?;
-    }
-    let pid = std::process::id();
-    const MAX_ATTEMPTS: usize = 8;
-    for attempt in 0..MAX_ATTEMPTS {
-        let seq = seq_counter.fetch_add(1, Ordering::Relaxed);
-        let mut h1 = RandomState::new().build_hasher();
-        h1.write_u64(seq);
-        h1.write_u32(pid);
-        let mut h2 = RandomState::new().build_hasher();
-        h2.write_usize(attempt);
-        h2.write_u64(h1.finish());
-        let suffix = format!("{:016x}{:016x}", h1.finish(), h2.finish());
-        let dir = base.join(format!("{prefix}-{pid}-{suffix}"));
-
-        let create_res = {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt;
-                std::fs::DirBuilder::new().mode(0o700).create(&dir)
-            }
-            #[cfg(not(unix))]
-            {
-                std::fs::DirBuilder::new().create(&dir)
-            }
-        };
-        match create_res {
-            Ok(()) => {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    if let Err(e) =
-                        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
-                    {
-                        let _ = std::fs::remove_dir_all(&dir);
-                        return Err(format!(
-                            "Failed to set 0700 permissions on restricted directory {}: {e}",
-                            dir.display()
-                        ));
-                    }
-                }
-                return Ok(dir);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => {
-                return Err(format!(
-                    "Failed to create restricted directory {}: {e}",
-                    dir.display()
-                ));
-            }
-        }
-    }
-    Err(format!(
-        "Failed to create unique restricted directory under {} after {MAX_ATTEMPTS} attempts",
-        base.display()
-    ))
 }
 
 fn create_private_ephemeral_dir(base: &Path) -> Result<PathBuf, String> {
@@ -1151,7 +1128,7 @@ mod tests {
                 .lines()
                 .map(String::from)
                 .collect();
-            assert_eq!(lines, vec!["--", "-dash-prefixed.mp4"]);
+            assert_eq!(lines, vec!["./-dash-prefixed.mp4"]);
 
             // yt-dlp must reject non-http URLs without spawning the script
             let sentinel = sandbox.join("ytdlp_ran.txt");
@@ -1243,6 +1220,74 @@ mod tests {
                     & 0o777;
                 assert_eq!(mode, 0o700, "dir {} must be 0o700", dir.display());
             }
+        }
+    }
+
+    #[test]
+    fn test_custom_player_args_do_not_inject_bogus_double_dash_and_normalize_leading_dash() {
+        // 1. Non-getopt players / wrapper scripts / xdg-open / iina must NOT get `--` injected.
+        assert_eq!(
+            build_custom_player_args("xdg-open", &[], "https://example.com/v.mp4"),
+            vec!["https://example.com/v.mp4"]
+        );
+        assert_eq!(
+            build_custom_player_args("iina", &[], "https://example.com/v.mp4"),
+            vec!["https://example.com/v.mp4"]
+        );
+        assert_eq!(
+            build_custom_player_args("/usr/local/bin/my-wrapper.sh", &[], "/tmp/clip.mp4"),
+            vec!["/tmp/clip.mp4"]
+        );
+
+        // 2. Local filename starting with `-` is normalized to `./-...` for ALL players.
+        assert_eq!(
+            build_custom_player_args("xdg-open", &[], "-evil.mp4"),
+            vec!["./-evil.mp4"]
+        );
+        assert_eq!(
+            build_custom_player_args("/usr/local/bin/my-wrapper.sh", &[], "-evil.mp4"),
+            vec!["./-evil.mp4"]
+        );
+
+        // 3. Known getopt players (mpv, vlc, gio open) still get `--` without duplicating it.
+        assert_eq!(
+            build_custom_player_args("mpv", &["--fullscreen"], "https://example.com/v.mp4"),
+            vec!["--fullscreen", "--", "https://example.com/v.mp4"]
+        );
+        assert_eq!(
+            build_custom_player_args("mpv", &["--fullscreen", "--"], "https://example.com/v.mp4"),
+            vec!["--fullscreen", "--", "https://example.com/v.mp4"]
+        );
+        assert_eq!(
+            build_custom_player_args("gio", &["open"], "-evil.mp4"),
+            vec!["open", "--", "./-evil.mp4"]
+        );
+
+        // 4. End-to-end sandboxed wrapper script receives $1 directly without a bogus `--`.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let sandbox = scry_core::TestSandbox::new("player_wrapper_no_double_dash");
+            let out_file = sandbox.path().join("argv.txt");
+            let script = sandbox.path().join("wrapper.sh");
+            std::fs::write(
+                &script,
+                format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > \"{}\"\n", out_file.display()),
+            )
+            .expect("write wrapper");
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod wrapper");
+
+            let player = ExternalMediaPlayer::with_command(script.to_string_lossy());
+            player
+                .play("https://example.com/media.mp4", true)
+                .expect("play url via wrapper");
+            let recorded = std::fs::read_to_string(&out_file).expect("read argv");
+            assert_eq!(recorded.trim(), "https://example.com/media.mp4");
+
+            player.play("-evil.mp4", true).expect("play dash file via wrapper");
+            let recorded_dash = std::fs::read_to_string(&out_file).expect("read dash argv");
+            assert_eq!(recorded_dash.trim(), "./-evil.mp4");
         }
     }
 }

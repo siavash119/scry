@@ -894,8 +894,8 @@ printf '\000\000\000\030ftypmp42\000\000\000\000mp42isom' > "$DEST"
 
     let log_after_uf = std::fs::read_to_string(&player_log).unwrap_or_default();
     assert!(
-        log_after_uf.contains("--keep-open=yes -- https://example.org/direct_feed_clip.mp4"),
-        "UnifiedFeed must launch global external_player_command with --keep-open=yes --, got:\n{log_after_uf}"
+        log_after_uf.contains("--keep-open=yes https://example.org/direct_feed_clip.mp4"),
+        "UnifiedFeed must launch global external_player_command with --keep-open=yes, got:\n{log_after_uf}"
     );
     assert!(
         log_after_uf.lines().count() >= 4,
@@ -1315,11 +1315,11 @@ fn test_yt_dlp_and_external_media_player_proxy_propagation() {
         "System mode must omit --proxy from yt-dlp, got: {args_sys:?}"
     );
 
-    // 2. Mock external media player script that records proxy env vars and `-- <target>` separator.
+    // 2. Mock external media player script that records proxy env vars and `$1` target (no bogus `--` injected).
     let player_log = sandbox.join("player_env.log");
     let mock_player = sandbox.join("mock_player_proxy.sh");
     let player_script = format!(
-        "#!/bin/sh\nprintf 'HTTP_PROXY=%s\\nHTTPS_PROXY=%s\\nALL_PROXY=%s\\nNO_PROXY=%s\\nARG1=%s\\nTARGET=%s\\n' \"${{HTTP_PROXY:-<unset>}}\" \"${{HTTPS_PROXY:-<unset>}}\" \"${{ALL_PROXY:-<unset>}}\" \"${{NO_PROXY:-<unset>}}\" \"$1\" \"$2\" > \"{}\"\n",
+        "#!/bin/sh\nprintf 'HTTP_PROXY=%s\\nHTTPS_PROXY=%s\\nALL_PROXY=%s\\nNO_PROXY=%s\\nTARGET=%s\\n' \"${{HTTP_PROXY:-<unset>}}\" \"${{HTTPS_PROXY:-<unset>}}\" \"${{ALL_PROXY:-<unset>}}\" \"${{NO_PROXY:-<unset>}}\" \"$1\" > \"{}\"\n",
         player_log.display(),
     );
     std::fs::write(&mock_player, player_script).expect("write mock player");
@@ -1340,7 +1340,6 @@ fn test_yt_dlp_and_external_media_player_proxy_propagation() {
     assert!(env_manual.contains("HTTPS_PROXY=http://127.0.0.1:8080\n"));
     assert!(env_manual.contains("ALL_PROXY=http://127.0.0.1:8080\n"));
     assert!(env_manual.contains("NO_PROXY=localhost,127.0.0.1\n"));
-    assert!(env_manual.contains("ARG1=--\n"));
     assert!(env_manual.contains("TARGET=https://example.test/video.mp4\n"));
 
     // 2b. Direct proxy on remote URL clears HTTP_PROXY/HTTPS_PROXY/ALL_PROXY/NO_PROXY

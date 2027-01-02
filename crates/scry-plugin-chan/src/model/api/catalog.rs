@@ -94,6 +94,8 @@ pub struct CatalogThread {
     pub thumb_url_override: Option<String>,
     #[serde(default, skip_serializing_if = "is_none")]
     pub image_url_override: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_archive_url: bool,
     #[serde(default, skip_serializing_if = "is_none")]
     pub thumb: Option<MediaRef>,
     #[serde(default, skip_serializing_if = "is_false")]
@@ -166,7 +168,11 @@ impl CatalogThread {
         if let Some(ref u) = self.thumb_url_override
             && !u.is_empty()
         {
-            return site.resolve_media_or_static_url(u);
+            return if self.is_archive_url {
+                site.resolve_external_archive_media_url(u)
+            } else {
+                site.resolve_media_or_static_url(u)
+            };
         }
         let tim = self.tim?;
         let eff_b = self.effective_board(board);
@@ -181,7 +187,11 @@ impl CatalogThread {
         if let Some(ref u) = self.image_url_override
             && !u.is_empty()
         {
-            return site.resolve_media_or_static_url(u);
+            return if self.is_archive_url {
+                site.resolve_external_archive_media_url(u)
+            } else {
+                site.resolve_media_or_static_url(u)
+            };
         }
         let tim = self.tim?;
         let ext = self.ext.as_deref()?;
@@ -338,8 +348,16 @@ impl CatalogThread {
             .unwrap_or(op.time);
         let first_att = op.attachments.first();
         let thumb_stem_override = first_att.map(|a| a.thumb_stem());
-        let thumb_url_override = first_att.and_then(|a| a.remote_thumb_url.clone());
-        let image_url_override = first_att.and_then(|a| a.remote_url.clone());
+        let thumb_url_override = first_att
+            .and_then(|a| a.remote_thumb_url.clone())
+            .or_else(|| op.archive_thumb_url.clone());
+        let image_url_override = first_att
+            .and_then(|a| a.remote_url.clone())
+            .or_else(|| op.archive_media_url.clone());
+        let is_archive_url = first_att.is_some_and(|a| a.is_archive_url)
+            || op.archive_media_url.is_some()
+            || op.archive_thumb_url.is_some()
+            || op.archive_source_domain.is_some();
         let thumb = thumb_stem_override.as_ref().map(|stem| MediaRef::CatalogThumbnail {
             site: op.site_id.clone(),
             board: eff_b.clone(),
@@ -389,6 +407,7 @@ impl CatalogThread {
             thumb_stem_override,
             thumb_url_override,
             image_url_override,
+            is_archive_url,
             thumb,
             time_is_bump_fallback: false,
             ..Default::default()

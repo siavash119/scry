@@ -5310,12 +5310,14 @@ fn test_shell_core_cross_url_ipc_open_and_quick_switcher_private_tab_hardening()
     }));
     assert_eq!(fx_ok_ext.launched_external_urls, vec!["https://example.com/ok"]);
 
-    // 3. IpcRpcRequest::OpenUrls must NOT fall back to external browser for unclaimed URLs.
+    // 3. IpcRpcRequest::OpenUrls must open valid unclaimed http(s) URLs as in-app scry://unclaimed
+    //    tabs (never launching an external browser), while rejecting file:// / javascript: / internal schemes.
     let before_count = core.recorded_external_urls().len();
     let (rpc_resp, rpc_fx) = core.handle_ipc_rpc(crate::IpcRpcRequest::OpenUrls {
         urls: vec![
             "https://unclaimed.example.test/page".to_string(),
             "file:///etc/passwd".to_string(),
+            "javascript:alert(1)".to_string(),
         ],
         container_title: None,
         background: false,
@@ -5328,9 +5330,26 @@ fn test_shell_core_cross_url_ipc_open_and_quick_switcher_private_tab_hardening()
     assert_eq!(
         rpc_resp,
         crate::IpcRpcResponse::Opened {
-            urls: Vec::new(),
+            urls: vec!["https://unclaimed.example.test/page".to_string()],
             container_title: None,
         }
+    );
+    let has_unclaimed_tab = core
+        .workspace()
+        .window(wid)
+        .expect("window")
+        .tab_tree()
+        .nodes
+        .values()
+        .any(|n| {
+            n.kind
+                .as_view()
+                .and_then(|r| r.unclaimed_url())
+                .is_some_and(|u| u.contains("unclaimed.example.test/page"))
+        });
+    assert!(
+        has_unclaimed_tab,
+        "IpcRpcRequest::OpenUrls must open unclaimed https URL as an in-app scry://unclaimed tab"
     );
 
     // 4. QuickSwitcher inside a normal window must exclude PrivateTabs in that same normal window.

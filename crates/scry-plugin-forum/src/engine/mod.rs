@@ -6,8 +6,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use scry_plugin_sdk::http::{
-    OriginHttpError, OriginHttpSession, PublicFetchOptions, fetch_public_url_bytes_with_redirects,
-    log_http_error, log_http_request, log_http_response,
+    OriginHttpAccept, OriginHttpError, OriginHttpRequest, OriginHttpSession, PublicFetchOptions,
+    fetch_public_url_bytes_with_redirects, log_http_error, log_http_request, log_http_response,
 };
 use scry_plugin_sdk::rate_limiter::{EndpointRateLimiter, RequestPriority};
 use scry_plugin_sdk::SharedCookieStore;
@@ -203,59 +203,93 @@ impl ForumClient {
         Ok((final_url, html))
     }
 
-    /// Fetches and magic-byte-verifies remote media bytes for `MediaLightbox` / `SavedMedia` export,
-    /// using bounded per-hop SSRF-safe public fetches with `EndpointRateLimiter`.
+    /// Fetches and magic-byte-verifies remote media bytes for `MediaLightbox` / `SavedMedia` export.
+    ///
+    /// - When `url` targets a same-origin registered `ForumSite` cookie domain, fetches through
+    ///   [`OriginHttpSession::get`] so `SharedCookieStore` session / `cf_clearance` / Bunny Shield
+    ///   cookies are sent (honoring `is_private`, `SandboxRedirectGuard`, and capped body reads).
+    /// - When `url` targets a third-party embedded `[img]` host, fetches via cookieless
+    ///   [`fetch_public_url_bytes_with_redirects`] with zero cookie leakage and DNS-pinned SSRF
+    ///   protection.
     pub async fn fetch_media_bytes(&self, url: &str, is_private: bool) -> Result<Vec<u8>, String> {
         let parsed = Url::parse(url).map_err(|e| format!("Invalid media URL '{url}': {e}"))?;
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err(format!(
+                "Unsupported media URL scheme '{}' for '{url}'",
+                parsed.scheme()
+            ));
+        }
         let host = parsed
             .host_str()
             .unwrap_or("forum.invalid")
             .to_ascii_lowercase();
-        self.session
-            .rate_limiter()
-            .acquire(&host, RequestPriority::Interactive)
-            .await;
         const MAX_FORUM_MEDIA_BYTES: usize = 64 * 1024 * 1024;
-        let ua = self.cookies.effective_user_agent_for_url(url, is_private);
-        let proxy = self.proxy_policy();
-        let opts = PublicFetchOptions {
-            max_hops: 5,
-            max_bytes: MAX_FORUM_MEDIA_BYTES,
-            timeout: Duration::from_secs(20),
-            label: "forum_media",
-            proxy: &proxy,
-            user_agent: Some(&ua),
-            extra_headers: vec![(
-                reqwest::header::ACCEPT,
-                reqwest::header::HeaderValue::from_static("*/*"),
-            )],
-            is_sandboxed: self.session.is_sandboxed(),
+
+        let is_same_origin_site = self
+            .cookies
+            .domain_specs()
+            .iter()
+            .any(|spec| spec.matches_host(&host));
+
+        let bytes = if is_same_origin_site {
+            let req = OriginHttpRequest::new(url, &host, "forum_media", MAX_FORUM_MEDIA_BYTES)
+                .accept(OriginHttpAccept::Custom("*/*"))
+                .is_private(is_private)
+                .priority(RequestPriority::Interactive);
+            let resp = self
+                .session
+                .get(req)
+                .await
+                .map_err(|e| format!("Failed to fetch forum media {url}: {e}"))?;
+            resp.bytes
+        } else {
+            self.session
+                .rate_limiter()
+                .acquire(&host, RequestPriority::Interactive)
+                .await;
+            let ua = self.cookies.effective_user_agent_for_url(url, is_private);
+            let proxy = self.proxy_policy();
+            let opts = PublicFetchOptions {
+                max_hops: 5,
+                max_bytes: MAX_FORUM_MEDIA_BYTES,
+                timeout: Duration::from_secs(20),
+                label: "forum_media",
+                proxy: &proxy,
+                user_agent: Some(&ua),
+                extra_headers: vec![(
+                    reqwest::header::ACCEPT,
+                    reqwest::header::HeaderValue::from_static("*/*"),
+                )],
+                is_sandboxed: self.session.is_sandboxed(),
+            };
+            let started = std::time::Instant::now();
+            log_http_request("forum", "GET", url, "forum_media");
+            let resp = fetch_public_url_bytes_with_redirects(url, &opts)
+                .await
+                .map_err(|e| {
+                    log_http_error("forum", "GET", url, &e);
+                    format!("Failed to fetch forum media {url}: {e}")
+                })?;
+            log_http_response(
+                "forum",
+                "GET",
+                &resp.final_url,
+                resp.status,
+                started.elapsed().as_millis(),
+                resp.bytes.len(),
+            );
+            if !(200..300).contains(&resp.status) {
+                return Err(format!(
+                    "Failed to fetch forum media {url}: HTTP {}",
+                    resp.status
+                ));
+            }
+            resp.bytes
         };
-        let started = std::time::Instant::now();
-        log_http_request("forum", "GET", url, "forum_media");
-        let resp = fetch_public_url_bytes_with_redirects(url, &opts)
-            .await
-            .map_err(|e| {
-                log_http_error("forum", "GET", url, &e);
-                format!("Failed to fetch forum media {url}: {e}")
-            })?;
-        log_http_response(
-            "forum",
-            "GET",
-            &resp.final_url,
-            resp.status,
-            started.elapsed().as_millis(),
-            resp.bytes.len(),
-        );
-        if !(200..300).contains(&resp.status) {
-            return Err(format!(
-                "Failed to fetch forum media {url}: HTTP {}",
-                resp.status
-            ));
-        }
-        scry_plugin_sdk::verified_io::verify_media_payload(&resp.bytes, None)
+
+        scry_plugin_sdk::verified_io::verify_media_payload(&bytes, None)
             .map_err(|e| format!("Invalid forum media payload for {url}: {e}"))?;
-        Ok(resp.bytes)
+        Ok(bytes)
     }
 
     pub async fn fetch_site_index(
@@ -382,4 +416,108 @@ pub fn now_unix() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use scry_core::CookieDomainSpec;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    const VALID_1X1_PNG: &[u8] = &[
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90,
+        0x77, 0x53, 0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41, 0x54, 0x08, 0xD7, 0x63, 0xF8,
+        0xCF, 0xC0, 0x00, 0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D, 0xB0, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    #[tokio::test]
+    async fn fetch_media_bytes_sends_cookies_same_origin_and_zero_cookies_cross_origin() {
+        let same_origin_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind origin");
+        let same_origin_port = same_origin_listener.local_addr().expect("addr").port();
+
+        let third_party_listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind third party");
+        let third_party_port = third_party_listener.local_addr().expect("addr").port();
+
+        let origin_srv = tokio::spawn(async move {
+            let (mut sock, _) = same_origin_listener.accept().await.expect("accept origin");
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let has_cookie = req
+                .lines()
+                .any(|l| l.to_ascii_lowercase().starts_with("cookie:") && l.contains("xf_session=forum_secret"));
+            if has_cookie {
+                let hdr = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    VALID_1X1_PNG.len()
+                );
+                let _ = sock.write_all(hdr.as_bytes()).await;
+                let _ = sock.write_all(VALID_1X1_PNG).await;
+            } else {
+                let _ = sock
+                    .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+            }
+            req
+        });
+
+        let third_party_srv = tokio::spawn(async move {
+            let (mut sock, _) = third_party_listener
+                .accept()
+                .await
+                .expect("accept third party");
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).await.unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                VALID_1X1_PNG.len()
+            );
+            let _ = sock.write_all(hdr.as_bytes()).await;
+            let _ = sock.write_all(VALID_1X1_PNG).await;
+            req
+        });
+
+        let specs = vec![CookieDomainSpec::new("127.0.0.1")];
+        let cookies = SharedCookieStore::in_memory_with_specs("127.0.0.1", &specs);
+        let (imported, _) =
+            cookies.import_from_str("xf_session=forum_secret", Some("127.0.0.1"), "", false);
+        assert_eq!(imported, 1);
+
+        let limiter = Arc::new(EndpointRateLimiter::new(Default::default()));
+        let client = ForumClient::new(limiter, cookies, true);
+
+        // 1. Same-origin attachment fetch must send SharedCookieStore cookies and succeed.
+        let same_origin_url = format!("http://127.0.0.1:{same_origin_port}/attachments/123.jpg");
+        let origin_bytes = client
+            .fetch_media_bytes(&same_origin_url, false)
+            .await
+            .expect("same-origin attachment fetch must succeed with cookies");
+        assert_eq!(origin_bytes, VALID_1X1_PNG);
+        let origin_req = origin_srv.await.expect("origin server join");
+        assert!(
+            origin_req.contains("xf_session=forum_secret"),
+            "same-origin attachment request must include xf_session cookie, got:\n{origin_req}"
+        );
+
+        // 2. Different-origin host (localhost != 127.0.0.1 cookie domain) must receive ZERO cookies.
+        let third_party_url = format!("http://localhost:{third_party_port}/embed.png");
+        let tp_bytes = client
+            .fetch_media_bytes(&third_party_url, false)
+            .await
+            .expect("third-party embed fetch must succeed");
+        assert_eq!(tp_bytes, VALID_1X1_PNG);
+        let tp_req = third_party_srv.await.expect("third-party server join");
+        assert!(
+            !tp_req
+                .lines()
+                .any(|l| l.to_ascii_lowercase().starts_with("cookie:")),
+            "third-party media fetch must send ZERO cookies, got:\n{tp_req}"
+        );
+    }
 }

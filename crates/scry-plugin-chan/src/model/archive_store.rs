@@ -364,6 +364,7 @@ impl ArchiveNamingConfig {
             spoiler: false,
             remote_url: None,
             remote_thumb_url: None,
+            is_archive_url: false,
             thumb: MediaRef::Empty,
             original: MediaRef::Empty,
         };
@@ -3189,6 +3190,7 @@ mod tests {
             spoiler: false,
             remote_url: None,
             remote_thumb_url: None,
+            is_archive_url: false,
             thumb: MediaRef::Empty,
             original: MediaRef::Empty,
         };

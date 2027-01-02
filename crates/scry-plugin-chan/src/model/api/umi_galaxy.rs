@@ -872,6 +872,7 @@ fn parse_lp_file_blocks(
             spoiler,
             remote_url: Some(full_url),
             remote_thumb_url: thumb_url,
+            is_archive_url: false,
             thumb: MediaRef::ThreadThumbnail {
                 site: Some(site_id.clone()),
                 board: clean_board.clone(),
@@ -1580,6 +1581,7 @@ pub(crate) fn parse_umi_galaxy_catalog(
             thumb_stem_override,
             thumb_url_override: thumb_src,
             image_url_override: hover_url,
+            is_archive_url: false,
             thumb: thumb_ref,
             time_is_bump_fallback,
             cached_clean_sub: std::sync::OnceLock::new(),

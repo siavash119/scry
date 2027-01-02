@@ -8,7 +8,7 @@ Every `AgentBridge` CLI subcommand executes headlessly (no GUI required) and sup
 - Any GUI launch or headless CLI subcommand (`fetch`, `search`, `archive`, `export`, `save-media`, `download`, `screenshot`, `mcp`, and plugin-scoped subcommands) accepts a top-level `--proxy <URL|direct|system>` flag (`--proxy=<VALUE>` also supported).
 - Accepts `"system"` (case-insensitive), `"direct"` (case-insensitive), or a validated manual proxy URL (`http://`, `https://`, `socks5://`, `socks5h://`). Empty or malformed values **MUST** fail immediately with a non-zero exit code and a credential-redacted diagnostic on `stderr`.
 - **Ephemeral Scope:** Overrides the global `ProxyPolicy` for the lifetime of the current process **without** mutating `network_proxy` in `shell.json` on disk; explicit per-plugin overrides in `shell.json` remain respected.
-- Propagates identically to plugin HTTP clients, `PublicCookieless` fetches, `yt-dlp` (`--proxy <URL>` / `--proxy ""`), and external media players (`HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY` env overrides; see `05-storage-archiving-and-media.md` §7).
+- Propagates identically to plugin HTTP clients, `PublicCookieless` fetches, `yt-dlp`, and external media players via `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY`/`NO_PROXY` environment variable overrides (cleared in `Direct` mode, inherited unchanged in `System` mode; see `05-storage-archiving-and-media.md` §7).
 
 ### GUI Launch `--start-minimized` Flag
 - Passing `--start-minimized` on a GUI launch starts the application hidden in the `SystemTray` without flashing a window, temporarily enabling the tray icon for the session even if `tray_icon_enabled == false`.
@@ -54,6 +54,7 @@ Implements the Model Context Protocol over newline-delimited JSON-RPC 2.0 on `st
   - `tools/call` → executes tool and returns `{ content: [{ type: "text", text: "<JSON string>" }], isError?: boolean }`.
 - Standard JSON-RPC 2.0 errors:
   - `-32700`: Parse error (malformed JSON line).
+  - `-32600`: Invalid Request (including oversized `stdin` lines exceeding the **`2 MiB`** per-line cap).
   - `-32601`: Method not found.
 
 ### The 7 Canonical MCP Tools
@@ -64,7 +65,7 @@ Implements the Model Context Protocol over newline-delimited JSON-RPC 2.0 on `st
 | `scry_read` | `{ **url**: string, limit?: integer, offset?: integer, post_ids?: string[], media_only?: boolean, include_raw_html?: boolean }` | Fetch or read from archive the normalized thread/feed/note at `url`. |
 | `scry_archive_list` | `{ plugin?: string, site?: string, container?: string, query?: string, full_media_only?: boolean, sort?: "newest" \| "oldest" \| "most_replies" \| "title_asc", limit?: integer, offset?: integer }` | List permanently archived threads/feeds/notes from plugin SQLite indices (including optional local `thumbnail_path`). |
 | `scry_archive_thread` | `{ **url**: string }` | Archive the target URL (`ThreadArchive`). |
-| `scry_save_media` | `{ **url**: string, post_id?: string, attachment_idx?: integer, output_path?: string }` | Save media attachments for `url` to disk and return saved file paths. |
+| `scry_save_media` | `{ **url**: string, post_id?: string, attachment_idx?: integer, output_path?: string }` | Save media attachments for `url` to disk within `<saved_media_dir>` and return saved file paths. Optional `output_path` **MUST** be a relative path contained within `<saved_media_dir>` (absolute paths and `..` traversal escaping `<saved_media_dir>` are rejected). |
 | `scry_tabs` | `{ active_only?: boolean }` | Query running GUI instance via IPC for open tabs (or active tab only). |
 | `scry_open` | `{ **urls**: string[], container_title?: string, background?: boolean }` | Open one or more URLs in the running GUI instance via IPC. |
 
@@ -77,6 +78,7 @@ Implements the Model Context Protocol over newline-delimited JSON-RPC 2.0 on `st
 ### Transport & Addressing
 - **Unix (Linux / macOS):** Unix domain stream socket at:
   - `<runtime_dir>/<app_id>/<app_id>-<toolkit_id>.sock` (or `<DIR>/run/<app_id>/<app_id>-<toolkit_id>.sock` when `--profile-dir <DIR>` is set).
+  - When no OS `<runtime_dir>` is available, falls back to `<data_dir>/run/<app_id>-<toolkit_id>.sock`, or a compact `<cache_dir>/r/...` path when needed to stay within OS Unix socket path length limits.
   - Stale socket files are unlinked before binding; socket permissions **MUST** be set to **`0600`** (owner-only).
 - **Windows:** Named Pipe at:
   - `\\.\pipe\scry-<sanitized_stem>-<16_hex_hash>` (derived deterministically from the socket path).
@@ -108,5 +110,5 @@ Used by `scry tabs`, `scry open`, and MCP `scry_tabs` / `scry_open` (client repl
 
 ### Security & Failure Handling
 - IPC connections are strictly local-user only (`0600` Unix socket / `reject_remote_clients` Windows pipe).
-- Malformed lines or oversized payloads (> 1 MiB) are rejected cleanly with `{"status": "error", ...}` and connection close — never crashing the GUI event loop.
+- Server connections enforce a **`2 second`** read timeout and a **`256 KiB`** maximum line length. Malformed lines, timed-out reads, or oversized payloads (> `256 KiB`) are rejected cleanly (returning `{"status": "error", ...}` and closing the connection) — never crashing or stalling the GUI event loop.
 - If no GUI instance is listening on the socket, `tabs` / `open` / `scry_tabs` / `scry_open` return a structured error indicating no running GUI instance was found for the active profile/toolkit.

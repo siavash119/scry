@@ -1530,6 +1530,18 @@ where
                         );
                         ws_fx.merge(self.exec_nav_in_window(target_wid, parent_container, nav));
                         opened.push(raw_url.clone());
+                    } else if let Ok(validated) =
+                        scry_plugin_sdk::validate_external_http_url(effective)
+                    {
+                        let unclaimed_route = PluginRoute::unclaimed(&validated);
+                        let title = unclaimed_route.title.clone();
+                        let nav = NavAction::FocusOrOpen {
+                            route: unclaimed_route,
+                            title,
+                            focus: focus && parent_container.is_none(),
+                        };
+                        ws_fx.merge(self.exec_nav_in_window(target_wid, parent_container, nav));
+                        opened.push(raw_url.clone());
                     }
                 }
                 fx.merge(self.commit_workspace_effects(ws_fx));

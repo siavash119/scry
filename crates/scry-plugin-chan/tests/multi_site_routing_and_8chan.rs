@@ -1747,6 +1747,7 @@ fn test_post_filters_multi_attachment_matching_and_sites_scoping() {
             spoiler: false,
             remote_url: None,
             remote_thumb_url: None,
+            is_archive_url: false,
             thumb: MediaRef::Empty,
             original: MediaRef::Empty,
         }

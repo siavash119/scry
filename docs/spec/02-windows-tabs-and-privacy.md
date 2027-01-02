@@ -135,7 +135,7 @@ The instant the count of open `PrivateTab`s across all windows transitions from 
 ## 6. Quick Switcher (`Ctrl+Shift+k`)
 
 A modal fuzzy-search palette over four live sources, ranked by match score and recency:
-1. **Open Tabs** across all windows (shows window index, tree breadcrumb, plugin icon, title, URI).
+1. **Open Tabs** across non-private windows (shows window index, tree breadcrumb, plugin icon, title, URI). Normal-window `QuickSwitcher` **MUST** exclude all `PrivateTab`s (including `PrivateTab`s inside the current normal window) and all tabs in `PrivateWindow`s (matching `OpenTabsSearch` privacy isolation); a `PrivateWindow`'s `QuickSwitcher` searches only tabs within that `PrivateWindow`.
 2. **Bookmarks** from `bookmarks.json`.
 3. **Visit History** from `visit_history.json`.
 4. **Archived Threads/Feeds** from plugin archive indices (optional/async).

@@ -1168,14 +1168,14 @@ pub fn mcp_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "scry_save_media",
-            "description": "Save an individual media attachment (image, GIF, or video) to scry's SavedMedia directory or an explicit path, returning the verified file path and SHA-256.",
+            "description": "Save an individual media attachment (image, GIF, or video) to scry's SavedMedia directory (or a relative path contained within it), returning the verified file path and SHA-256.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "url": { "type": "string", "description": "Thread/post URL or direct media URL." },
                     "post_id": { "type": "string", "description": "Optional post ID within the thread." },
                     "attachment_idx": { "type": "integer", "minimum": 0, "default": 0 },
-                    "output_path": { "type": "string", "description": "Optional explicit destination file path." }
+                    "output_path": { "type": "string", "description": "Optional relative destination file path within scry's SavedMedia directory (absolute paths and '..' traversal are rejected)." }
                 },
                 "required": ["url"]
             }

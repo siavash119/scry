@@ -295,6 +295,8 @@ pub struct PostAttachment {
     pub remote_url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_thumb_url: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub is_archive_url: bool,
     #[serde(default)]
     pub thumb: MediaRef,
     #[serde(default)]
@@ -351,6 +353,7 @@ impl PostAttachment {
             spoiler: spec.spoiler,
             remote_url: Some(spec.remote_url),
             remote_thumb_url: Some(spec.remote_thumb_url),
+            is_archive_url: false,
             thumb: MediaRef::ThreadThumbnail {
                 site: Some(spec.site_id.clone()),
                 board: clean_board.clone(),
@@ -481,9 +484,15 @@ impl PostAttachment {
     pub fn resolved_original_url(&self, site: &ChanSite, board: &str) -> String {
         if let Some(ref u) = self.remote_url
             && !u.is_empty()
-            && let Some(resolved) = site.resolve_media_or_static_url(u)
         {
-            return resolved;
+            let resolved = if self.is_archive_url {
+                site.resolve_external_archive_media_url(u)
+            } else {
+                site.resolve_media_or_static_url(u)
+            };
+            if let Some(resolved) = resolved {
+                return resolved;
+            }
         }
         if let Ok(tim) = self.file_id.parse::<u64>() {
             site.image_url(board, tim, &self.ext)
@@ -500,9 +509,15 @@ impl PostAttachment {
     ) -> String {
         if let Some(ref u) = self.remote_thumb_url
             && !u.is_empty()
-            && let Some(resolved) = site.resolve_media_or_static_url(u)
         {
-            return resolved;
+            let resolved = if self.is_archive_url {
+                site.resolve_external_archive_media_url(u)
+            } else {
+                site.resolve_media_or_static_url(u)
+            };
+            if let Some(resolved) = resolved {
+                return resolved;
+            }
         }
         if self.spoiler {
             return site.spoiler_url(custom_spoiler);
@@ -1214,6 +1229,9 @@ impl Post {
             spoiler: self.is_spoiler(),
             remote_url: self.archive_media_url.clone(),
             remote_thumb_url: self.archive_thumb_url.clone(),
+            is_archive_url: self.archive_media_url.is_some()
+                || self.archive_thumb_url.is_some()
+                || self.archive_source_domain.is_some(),
             thumb: MediaRef::Empty,
             original: MediaRef::Empty,
         };
@@ -1494,8 +1512,9 @@ impl Post {
     pub fn image_url(&self, site: &ChanSite, board: &str) -> Option<String> {
         if let Some(ref url) = self.archive_media_url
             && !url.is_empty()
+            && let Some(resolved) = site.resolve_external_archive_media_url(url)
         {
-            return Some(url.clone());
+            return Some(resolved);
         }
         let eff_b = self.effective_board(board);
         if let Some(first) = self.attachments.first() {
@@ -1510,8 +1529,9 @@ impl Post {
     pub fn thumbnail_url(&self, site: &ChanSite, board: &str) -> Option<String> {
         if let Some(ref url) = self.archive_thumb_url
             && !url.is_empty()
+            && let Some(resolved) = site.resolve_external_archive_media_url(url)
         {
-            return Some(url.clone());
+            return Some(resolved);
         }
         let eff_b = self.effective_board(board);
         if let Some(first) = self.attachments.first() {
@@ -4756,6 +4776,92 @@ mod tests {
         assert!(
             elapsed < std::time::Duration::from_millis(500),
             "HTML comment sanitization took too long ({elapsed:?}), possible O(n^2) regression"
+        );
+    }
+
+    #[test]
+    fn external_archive_cdn_urls_preserved_while_non_archive_and_ssrf_urls_rejected() {
+        let site = ChanSite::four_chan();
+        let archived_post = Post {
+            no: 1001,
+            time: 1_700_000_000,
+            tim: Some(1_700_000_000_123),
+            filename: Some("diagram".to_string()),
+            ext: Some(".jpg".to_string()),
+            archive_media_url: Some("https://i.4pcdn.org/g/1700000000123.jpg".to_string()),
+            archive_thumb_url: Some("https://i.4pcdn.org/g/1700000000123s.jpg".to_string()),
+            archive_source_domain: Some("archive.4plebs.org".to_string()),
+            ..Default::default()
+        };
+
+        let atts = archived_post.effective_attachments();
+        assert_eq!(atts.len(), 1);
+        assert!(atts[0].is_archive_url);
+        assert_eq!(
+            atts[0].resolved_original_url(&site, "g"),
+            "https://i.4pcdn.org/g/1700000000123.jpg"
+        );
+        assert_eq!(
+            atts[0].resolved_thumb_url(&site, "g", None),
+            "https://i.4pcdn.org/g/1700000000123s.jpg"
+        );
+        assert_eq!(
+            archived_post.image_url(&site, "g").as_deref(),
+            Some("https://i.4pcdn.org/g/1700000000123.jpg")
+        );
+        assert_eq!(
+            archived_post.thumbnail_url(&site, "g").as_deref(),
+            Some("https://i.4pcdn.org/g/1700000000123s.jpg")
+        );
+
+        // Archive post with loopback/SSRF URL on non-loopback site must be rejected and fall back.
+        let ssrf_archive_post = Post {
+            no: 1002,
+            time: 1_700_000_000,
+            tim: Some(1_700_000_000_124),
+            ext: Some(".jpg".to_string()),
+            archive_media_url: Some("http://127.0.0.1/ssrf.jpg".to_string()),
+            archive_thumb_url: Some("https://user:pass@i.4pcdn.org/g/124s.jpg".to_string()),
+            ..Default::default()
+        };
+        let ssrf_atts = ssrf_archive_post.effective_attachments();
+        assert_eq!(
+            ssrf_atts[0].resolved_original_url(&site, "g"),
+            "https://i.4cdn.org/g/1700000000124.jpg"
+        );
+        assert_eq!(
+            ssrf_atts[0].resolved_thumb_url(&site, "g", None),
+            "https://i.4cdn.org/g/1700000000124s.jpg"
+        );
+
+        // Non-archive post with arbitrary third-party host or loopback URL must be rejected.
+        let evil_non_archive_att = PostAttachment {
+            index: 0,
+            file_id: "1700000000125".to_string(),
+            filename: "track".to_string(),
+            ext: ".jpg".to_string(),
+            mime: None,
+            fsize: 123,
+            w: None,
+            h: None,
+            tn_w: None,
+            tn_h: None,
+            md5: None,
+            sha256: None,
+            spoiler: false,
+            remote_url: Some("https://evil.example/track.jpg".to_string()),
+            remote_thumb_url: Some("http://127.0.0.1/ssrf".to_string()),
+            is_archive_url: false,
+            thumb: MediaRef::Empty,
+            original: MediaRef::Empty,
+        };
+        assert_eq!(
+            evil_non_archive_att.resolved_original_url(&site, "g"),
+            "https://i.4cdn.org/g/1700000000125.jpg"
+        );
+        assert_eq!(
+            evil_non_archive_att.resolved_thumb_url(&site, "g", None),
+            "https://i.4cdn.org/g/1700000000125s.jpg"
         );
     }
 }

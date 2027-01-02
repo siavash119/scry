@@ -16,6 +16,35 @@ pub const EIGHT_CHAN_MOE_SITE_ID: &str = "8chan.moe";
 /// Canonical built-in [`SiteId`] string for Umi Galaxy (`"umigalaxy.com"`).
 pub const UMI_GALAXY_SITE_ID: &str = "umigalaxy.com";
 
+/// Validates an external archive CDN media or thumbnail URL (`http`/`https` only, no userinfo,
+/// and no literal loopback/private/link-local/metadata hosts unless `allow_loopback` is `true`
+/// and the URL targets loopback).
+pub fn validate_external_archive_media_url(raw: &str, allow_loopback: bool) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let candidate = if trimmed.starts_with("//") {
+        format!("https:{trimmed}")
+    } else {
+        trimmed.to_string()
+    };
+    let parsed = reqwest::Url::parse(&candidate).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    if scry_plugin_sdk::http::is_non_public_host_literal(host)
+        && !(allow_loopback && scry_plugin_sdk::http::is_loopback_url(parsed.as_str()))
+    {
+        return None;
+    }
+    Some(parsed.to_string())
+}
+
 /// Validated, lowercase, filesystem- and URI-safe identifier for a registered [`ChanSite`]
 /// (e.g. `"4chan"`, `"8chan.moe"`, `"lain-lynx"`).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -856,6 +885,15 @@ impl ChanSite {
             return None;
         }
         Some(parsed.to_string())
+    }
+
+    /// Validates an external archive CDN media or thumbnail URL (e.g. `https://i.4pcdn.org/...` or
+    /// `https://desu-usergeneratedcontent.xyz/...`), allowing loopback URLs only when this site
+    /// itself is configured against a loopback endpoint (e.g. in tests).
+    pub fn resolve_external_archive_media_url(&self, raw: &str) -> Option<String> {
+        let allow_loopback = self.is_loopback()
+            || scry_plugin_sdk::http::is_loopback_url(self.image_base.trim());
+        validate_external_archive_media_url(raw, allow_loopback)
     }
 
     /// URL for boards list endpoint (`/boards.json` on `FourChan`, `/webring.json` on `LynxChan`,

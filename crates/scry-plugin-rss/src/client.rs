@@ -135,13 +135,18 @@ impl RssClient {
                 reqwest::header::HeaderValue::from_static("en-US,en;q=0.9"),
             ),
         ];
+        let effective_ua = if user_agent.trim().is_empty() {
+            scry_core::DEFAULT_SHELL_USER_AGENT
+        } else {
+            user_agent.trim()
+        };
         let opts = PublicFetchOptions {
             max_hops: 5,
             max_bytes: MAX_RSS_RESPONSE_BYTES,
             timeout: Duration::from_secs(20),
             label: context,
             proxy: &proxy,
-            user_agent: (!user_agent.trim().is_empty()).then_some(user_agent),
+            user_agent: Some(effective_ua),
             extra_headers,
             is_sandboxed: self.is_sandboxed(),
         };
@@ -152,6 +157,10 @@ impl RssClient {
             Ok(r) => r,
             Err(msg) => {
                 log_http_error("rss", "GET", url, &msg);
+                let lower = msg.to_ascii_lowercase();
+                if lower.contains("sandboxed mode") || lower.contains("blocked outside loopback") {
+                    return Err(RssClientError::SandboxBlocked(msg));
+                }
                 return Err(RssClientError::Network(msg));
             }
         };
@@ -252,13 +261,18 @@ impl RssClient {
             .acquire(&bucket, RequestPriority::Background)
             .await;
         let proxy = self.proxy_policy();
+        let effective_ua = if user_agent.trim().is_empty() {
+            scry_core::DEFAULT_SHELL_USER_AGENT
+        } else {
+            user_agent.trim()
+        };
         let opts = PublicFetchOptions {
             max_hops: 5,
             max_bytes: 64 * 1024 * 1024,
             timeout: Duration::from_secs(20),
             label: "rss_media",
             proxy: &proxy,
-            user_agent: (!user_agent.trim().is_empty()).then_some(user_agent),
+            user_agent: Some(effective_ua),
             extra_headers: vec![(
                 reqwest::header::ACCEPT,
                 reqwest::header::HeaderValue::from_static(
@@ -602,42 +616,68 @@ fn find_html_attr_value(tag_body: &str, target_attr: &str) -> Option<String> {
     None
 }
 
-const MAX_HTML_WALK_DEPTH: usize = 64;
+enum HtmlWalkStep<'a> {
+    Element(scraper::ElementRef<'a>),
+    Text(&'a str),
+    EndBlock,
+}
 
-fn walk_html_element_to_plain_text(el: scraper::ElementRef<'_>, out: &mut String, depth: usize) {
-    if depth >= MAX_HTML_WALK_DEPTH {
-        return;
-    }
-    let tag = el.value().name();
-    if tag.eq_ignore_ascii_case("script") || tag.eq_ignore_ascii_case("style") {
-        return;
-    }
-    if tag.eq_ignore_ascii_case("br") {
-        out.push('\n');
-        return;
-    }
-    let is_block = matches!(
-        tag.to_ascii_lowercase().as_str(),
-        "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" | "pre" | "tr"
-    );
-    let is_li = tag.eq_ignore_ascii_case("li");
-    if is_li {
-        if !out.ends_with('\n') && !out.is_empty() {
-            out.push('\n');
+fn walk_html_element_to_plain_text(root: scraper::ElementRef<'_>, out: &mut String) {
+    let mut stack: Vec<HtmlWalkStep<'_>> = Vec::with_capacity(64);
+    stack.push(HtmlWalkStep::Element(root));
+    while let Some(step) = stack.pop() {
+        match step {
+            HtmlWalkStep::Text(text) => out.push_str(text),
+            HtmlWalkStep::EndBlock => {
+                if !out.ends_with('\n') && !out.is_empty() {
+                    out.push('\n');
+                }
+            }
+            HtmlWalkStep::Element(el) => {
+                let tag = el.value().name();
+                if tag.eq_ignore_ascii_case("script") || tag.eq_ignore_ascii_case("style") {
+                    continue;
+                }
+                if tag.eq_ignore_ascii_case("br") {
+                    out.push('\n');
+                    continue;
+                }
+                let is_block = matches!(
+                    tag.to_ascii_lowercase().as_str(),
+                    "p" | "div"
+                        | "h1"
+                        | "h2"
+                        | "h3"
+                        | "h4"
+                        | "h5"
+                        | "h6"
+                        | "blockquote"
+                        | "pre"
+                        | "tr"
+                );
+                let is_li = tag.eq_ignore_ascii_case("li");
+                if is_li {
+                    if !out.ends_with('\n') && !out.is_empty() {
+                        out.push('\n');
+                    }
+                    out.push_str("• ");
+                } else if is_block && !out.ends_with('\n') && !out.is_empty() {
+                    out.push('\n');
+                }
+                if is_block || is_li {
+                    stack.push(HtmlWalkStep::EndBlock);
+                }
+                let start_len = stack.len();
+                for child in el.children() {
+                    if let Some(child_el) = scraper::ElementRef::wrap(child) {
+                        stack.push(HtmlWalkStep::Element(child_el));
+                    } else if let scraper::Node::Text(t) = child.value() {
+                        stack.push(HtmlWalkStep::Text(&t.text));
+                    }
+                }
+                stack[start_len..].reverse();
+            }
         }
-        out.push_str("• ");
-    } else if is_block && !out.ends_with('\n') && !out.is_empty() {
-        out.push('\n');
-    }
-    for child in el.children() {
-        if let Some(child_el) = scraper::ElementRef::wrap(child) {
-            walk_html_element_to_plain_text(child_el, out, depth + 1);
-        } else if let scraper::Node::Text(t) = child.value() {
-            out.push_str(&t.text);
-        }
-    }
-    if (is_block || is_li) && !out.ends_with('\n') && !out.is_empty() {
-        out.push('\n');
     }
 }
 
@@ -663,7 +703,7 @@ pub fn html_to_plain_text(html: &str) -> String {
     };
     let frag = scraper::Html::parse_fragment(&prepared);
     let mut out = String::with_capacity(html.len());
-    walk_html_element_to_plain_text(frag.root_element(), &mut out, 0);
+    walk_html_element_to_plain_text(frag.root_element(), &mut out);
 
     // Normalize whitespace per line and collapse >2 consecutive newlines.
     let mut normalized = String::with_capacity(out.len());
@@ -718,6 +758,22 @@ mod tests {
         }
         let text = html_to_plain_text(&html);
         assert!(text.contains("outer"));
+        assert!(
+            text.contains("deep text"),
+            "explicit heap worklist must preserve deeply nested text without stack overflow"
+        );
+
+        // 100-level nested newsletter HTML must preserve inner text (not truncated at depth 64).
+        let mut newsletter = String::new();
+        for _ in 0..100 {
+            newsletter.push_str("<div>");
+        }
+        newsletter.push_str("newsletter inner body");
+        for _ in 0..100 {
+            newsletter.push_str("</div>");
+        }
+        let nl_text = html_to_plain_text(&newsletter);
+        assert_eq!(nl_text, "newsletter inner body");
     }
 
     #[test]
@@ -869,14 +925,13 @@ mod tests {
             .await
             .expect_err("redirect to non-loopback host must be blocked after set_sandboxed(true)");
         match err {
-            RssClientError::Network(msg) => {
+            RssClientError::SandboxBlocked(msg) => {
                 assert!(
-                    msg.contains("error following redirect")
-                        || msg.contains("redirect blocked outside loopback in sandboxed mode"),
-                    "unexpected network error message: {msg}"
+                    msg.contains("redirect blocked outside loopback in sandboxed mode"),
+                    "unexpected sandbox error message: {msg}"
                 );
             }
-            other => panic!("expected Network error from blocked redirect, got {other:?}"),
+            other => panic!("expected SandboxBlocked error from blocked redirect, got {other:?}"),
         }
         let _ = server.await;
     }
@@ -989,6 +1044,64 @@ mod tests {
         assert!(
             media_err.contains("blocked"),
             "expected blocked SSRF error, got: {media_err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn rss_client_empty_user_agent_falls_back_to_default_and_maps_sandbox_redirect() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let srv = tokio::spawn(async move {
+            // Request 1: feed fetch checking default User-Agent
+            let (mut s1, _) = listener.accept().await.expect("accept 1");
+            let mut buf = [0u8; 4096];
+            let n = s1.read(&mut buf).await.unwrap_or(0);
+            let req1 = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let rss = br#"<?xml version="1.0"?><rss version="2.0"><channel><title>UA</title></channel></rss>"#;
+            let hdr = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/rss+xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                rss.len()
+            );
+            let _ = s1.write_all(hdr.as_bytes()).await;
+            let _ = s1.write_all(rss).await;
+
+            // Request 2: redirect outside loopback in sandboxed mode
+            let (mut s2, _) = listener.accept().await.expect("accept 2");
+            let mut buf2 = [0u8; 4096];
+            let _ = s2.read(&mut buf2).await;
+            let _ = s2
+                .write_all(
+                    b"HTTP/1.1 302 Found\r\nLocation: https://example.com/feed.xml\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                )
+                .await;
+            req1
+        });
+
+        let client = RssClient::new(50, true);
+        let feed_url = format!("http://{addr}/feed.xml");
+        let (feed, _) = client
+            .fetch_feed(&feed_url, "   ")
+            .await
+            .expect("feed with empty user_agent must succeed");
+        assert_eq!(feed.title, "UA");
+
+        let redir_url = format!("http://{addr}/redir");
+        let err = client
+            .fetch_feed(&redir_url, "")
+            .await
+            .expect_err("redirect outside loopback in sandbox must fail");
+        assert!(
+            matches!(err, RssClientError::SandboxBlocked(_)),
+            "sandboxed redirect rejection must map to SandboxBlocked, got: {err:?}"
+        );
+
+        let captured_req = srv.await.expect("srv join");
+        let expected_ua_line = format!("user-agent: {}", scry_core::DEFAULT_SHELL_USER_AGENT).to_ascii_lowercase();
+        assert!(
+            captured_req
+                .lines()
+                .any(|l| l.to_ascii_lowercase().trim() == expected_ua_line),
+            "expected DEFAULT_USER_AGENT header when user_agent is empty, got:\n{captured_req}"
         );
     }
 }

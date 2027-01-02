@@ -613,3 +613,74 @@ pub fn verify_audio_payload(bytes: &[u8]) -> Result<&'static str, String> {
     sniff_audio_extension(bytes)
         .ok_or_else(|| "Unrecognized or unsupported companion audio format".to_string())
 }
+
+/// Exclusively creates a newly randomized `0700` directory under `base` using atomic
+/// `DirBuilder::create` (`O_EXCL`-equivalent) with retry on collision, preventing pre-created
+/// symlink or race attacks in shared temporary directories.
+pub(crate) fn create_exclusive_random_dir_0700(
+    base: &Path,
+    prefix: &str,
+    seq_counter: &AtomicU64,
+) -> Result<std::path::PathBuf, String> {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+
+    if !base.exists() {
+        std::fs::create_dir_all(base)
+            .map_err(|e| format!("Failed to create base directory {}: {e}", base.display()))?;
+    }
+    let pid = std::process::id();
+    const MAX_ATTEMPTS: usize = 8;
+    for attempt in 0..MAX_ATTEMPTS {
+        let seq = seq_counter.fetch_add(1, Ordering::Relaxed);
+        let mut h1 = RandomState::new().build_hasher();
+        h1.write_u64(seq);
+        h1.write_u32(pid);
+        let mut h2 = RandomState::new().build_hasher();
+        h2.write_usize(attempt);
+        h2.write_u64(h1.finish());
+        let suffix = format!("{:016x}{:016x}", h1.finish(), h2.finish());
+        let dir = base.join(format!("{prefix}-{pid}-{suffix}"));
+
+        let create_res = {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                std::fs::DirBuilder::new().mode(0o700).create(&dir)
+            }
+            #[cfg(not(unix))]
+            {
+                std::fs::DirBuilder::new().create(&dir)
+            }
+        };
+        match create_res {
+            Ok(()) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    if let Err(e) =
+                        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                    {
+                        let _ = std::fs::remove_dir_all(&dir);
+                        return Err(format!(
+                            "Failed to set 0700 permissions on restricted directory {}: {e}",
+                            dir.display()
+                        ));
+                    }
+                }
+                return Ok(dir);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(format!(
+                    "Failed to create restricted directory {}: {e}",
+                    dir.display()
+                ));
+            }
+        }
+    }
+    Err(format!(
+        "Failed to create unique restricted directory under {} after {MAX_ATTEMPTS} attempts",
+        base.display()
+    ))
+}

@@ -27,8 +27,13 @@ pub const MAX_ATLAS_TILE_WIDTH: u32 = 2048;
 /// Bounded frame lookahead capacity per active expanded animated GIF stream (`<= 8 MiB` total).
 pub const STREAMING_GIF_RING_FRAMES: usize = 4;
 
-/// Default maximum image width/height (in pixels) accepted by bounded decoders.
+/// Default maximum image width (in pixels) accepted by bounded decoders.
 pub const MAX_DECODE_IMAGE_DIM: u32 = 16_384;
+
+/// Default maximum image height (in pixels) accepted by bounded decoders so tall vertical
+/// infographics/webcomics (e.g. `800×20_000`) decode cleanly while pixel bombs remain blocked
+/// by [`MAX_DECODE_ALLOC_BYTES`].
+pub const MAX_DECODE_IMAGE_HEIGHT: u32 = 32_768;
 
 /// Default maximum allocation budget (in bytes) accepted by bounded decoders.
 pub const MAX_DECODE_ALLOC_BYTES: u64 = 128 * 1024 * 1024;
@@ -53,7 +58,11 @@ pub const MAX_GIF_TOTAL_DECODED_BYTES: usize = 64 * 1024 * 1024;
 pub fn strict_image_limits(max_dim: u32, max_alloc_bytes: u64) -> image::Limits {
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(max_dim);
-    limits.max_image_height = Some(max_dim);
+    limits.max_image_height = Some(if max_dim == MAX_DECODE_IMAGE_DIM {
+        MAX_DECODE_IMAGE_HEIGHT
+    } else {
+        max_dim
+    });
     limits.max_alloc = Some(max_alloc_bytes);
     limits
 }
@@ -4889,5 +4898,17 @@ mod tests {
             GifAnimation::from_bytes(&gif).is_err(),
             "10_000x10_000 GIF canvas must be rejected by GifAnimation::from_bytes"
         );
+
+        // Tall vertical infographic/webcomic (1x20_000, well within 128 MiB alloc) must decode cleanly.
+        let tall_img = image::RgbaImage::new(1, 20_000);
+        let mut tall_png = Vec::new();
+        tall_img
+            .write_to(&mut Cursor::new(&mut tall_png), image::ImageFormat::Png)
+            .expect("encode 1x20_000 PNG");
+        let decoded_tall =
+            decode_image_with_limits(&tall_png, MAX_DECODE_IMAGE_DIM, MAX_DECODE_ALLOC_BYTES)
+                .expect("1x20_000 tall infographic must decode within 32_768 height & 128 MiB alloc");
+        assert_eq!(decoded_tall.width(), 1);
+        assert_eq!(decoded_tall.height(), 20_000);
     }
 }

@@ -1502,6 +1502,7 @@ fn test_gallery_vim_grid_navigation_hjkl_multi_attachment_and_ragged_last_row() 
         spoiler: false,
         remote_url: None,
         remote_thumb_url: None,
+        is_archive_url: false,
         thumb: Default::default(),
         original: Default::default(),
     };
