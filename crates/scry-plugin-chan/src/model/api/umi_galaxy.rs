@@ -65,24 +65,12 @@ static SEL_BOLD: LazyLock<Option<Selector>> = LazyLock::new(|| compile_selector(
 /// (`HTTP 200` containing `NEXT_HTTP_ERROR_FALLBACK;404`, or `<meta name="robots" content="noindex">`
 /// with no valid `.lp-post`, `.lp-thread`, `.lp-cthread`, or `.lp-boardrow` content).
 pub(crate) fn is_soft_404(html: &str) -> bool {
-    if html.contains("NEXT_HTTP_ERROR_FALLBACK;404") {
-        return true;
-    }
+    let has_fallback_marker = html.contains("NEXT_HTTP_ERROR_FALLBACK;404");
     let lower_has_noindex = html.contains("noindex") || html.contains("NOINDEX");
-    if !lower_has_noindex {
+    if !has_fallback_marker && !lower_has_noindex {
         return false;
     }
     let doc = Html::parse_document(html);
-    let has_noindex_meta = SEL_META_ROBOTS.as_ref().is_some_and(|sel| {
-        doc.select(sel).any(|el| {
-            el.value()
-                .attr("content")
-                .is_some_and(|c| c.to_ascii_lowercase().contains("noindex"))
-        })
-    });
-    if !has_noindex_meta {
-        return false;
-    }
     let has_content = SEL_POST
         .as_ref()
         .is_some_and(|sel| doc.select(sel).any(|el| !is_inside_template(el)))
@@ -95,7 +83,53 @@ pub(crate) fn is_soft_404(html: &str) -> bool {
         || SEL_BOARDROW
             .as_ref()
             .is_some_and(|sel| doc.select(sel).next().is_some());
-    !has_content
+    if has_content {
+        return false;
+    }
+    if has_fallback_marker {
+        return true;
+    }
+    SEL_META_ROBOTS.as_ref().is_some_and(|sel| {
+        doc.select(sel).any(|el| {
+            el.value()
+                .attr("content")
+                .is_some_and(|c| c.to_ascii_lowercase().contains("noindex"))
+        })
+    })
+}
+
+/// Validates and sanitizes an untrusted Umi Galaxy media/thumbnail URL from HTML attributes.
+///
+/// Accepts ONLY:
+/// - `https://media.umigalaxy.com/...` or `https://umigalaxy.com/...` (case-insensitive scheme/host,
+///   no userinfo, no non-default port, rejecting suffix-spoofed hosts like `umigalaxy.com.evil.com`), OR
+/// - single-leading-slash relative paths (`/path/...`, rejecting protocol-relative `//...`).
+///
+/// Rejects all third-party hosts, `http://`, `//...`, `data:`, `javascript:`, etc.
+pub(crate) fn sanitize_umi_media_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.starts_with('/') {
+        return (!trimmed.starts_with("//")).then(|| trimmed.to_string());
+    }
+    let parsed = reqwest::Url::parse(trimmed).ok()?;
+    if parsed.scheme() != "https"
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.port().is_some()
+    {
+        return None;
+    }
+    let host = parsed.host_str()?;
+    if host.eq_ignore_ascii_case("media.umigalaxy.com")
+        || host.eq_ignore_ascii_case("umigalaxy.com")
+    {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
 }
 
 fn is_inside_template(el: ElementRef<'_>) -> bool {
@@ -474,8 +508,14 @@ fn find_matching_span_end(html: &str, span_start: usize) -> Option<usize> {
     let mut cursor = span_start;
     let mut depth = 0usize;
     while let Some(rem) = html.get(cursor..) {
-        let next_open = rem.find("<span").or_else(|| rem.find("<SPAN"));
-        let next_close = rem.find("</span>").or_else(|| rem.find("</SPAN>"));
+        let next_open = [rem.find("<span"), rem.find("<SPAN")]
+            .into_iter()
+            .flatten()
+            .min();
+        let next_close = [rem.find("</span>"), rem.find("</SPAN>")]
+            .into_iter()
+            .flatten()
+            .min();
         match (next_open, next_close) {
             (Some(o), Some(c)) if o < c => {
                 let after = rem.get(o + 5..).unwrap_or("");
@@ -710,20 +750,17 @@ fn parse_lp_file_blocks(
         let full_url = file_el
             .value()
             .attr("data-gallery-full")
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .and_then(sanitize_umi_media_url)
             .or_else(|| {
                 thumb_a
                     .and_then(|a| a.value().attr("href"))
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                    .and_then(sanitize_umi_media_url)
             })
             .or_else(|| {
                 filetext_el
                     .and_then(|ft| SEL_LINK.as_ref().and_then(|s| ft.select(s).next()))
                     .and_then(|a| a.value().attr("href"))
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                    .and_then(sanitize_umi_media_url)
             });
         let Some(full_url) = full_url else {
             continue;
@@ -733,15 +770,12 @@ fn parse_lp_file_blocks(
         let thumb_url = file_el
             .value()
             .attr("data-gallery-thumb")
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
+            .and_then(sanitize_umi_media_url)
             .or_else(|| {
                 img_el
                     .and_then(|img| img.value().attr("src"))
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-            })
-            .map(str::to_string);
+                    .and_then(sanitize_umi_media_url)
+            });
 
         let spoiler = file_el.value().attr("data-gallery-spoiler").is_some()
             || SEL_SPOILER_THUMB
@@ -764,14 +798,14 @@ fn parse_lp_file_blocks(
                 full_url
                     .split(['?', '#'])
                     .next()
-                    .unwrap_or(full_url)
+                    .unwrap_or(&full_url)
                     .rsplit('/')
                     .next()
                     .unwrap_or("file")
                     .to_string()
             });
 
-        let (file_id, dot_ext) = extract_media_stem_and_ext(full_url, &raw_name);
+        let (file_id, dot_ext) = extract_media_stem_and_ext(&full_url, &raw_name);
         let clean_stem = strip_ext_from_filename(&raw_name, &dot_ext);
         let filename = if clean_stem.is_empty() {
             "file".to_string()
@@ -824,7 +858,7 @@ fn parse_lp_file_blocks(
             md5: None,
             sha256: None,
             spoiler,
-            remote_url: Some(full_url.to_string()),
+            remote_url: Some(full_url),
             remote_thumb_url: thumb_url,
             thumb: MediaRef::ThreadThumbnail {
                 site: Some(site_id.clone()),
@@ -1408,16 +1442,12 @@ pub(crate) fn parse_umi_galaxy_catalog(
                 cthumb
                     .value()
                     .attr("data-hover")
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
+                    .and_then(sanitize_umi_media_url)
             })
             .flatten();
         let thumb_src = img_el
             .and_then(|img| img.value().attr("src"))
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
+            .and_then(sanitize_umi_media_url);
 
         let w = cthumb
             .value()
@@ -1575,9 +1605,112 @@ mod tests {
         let noindex_with_valid_post = r#"<!DOCTYPE html><html><head><meta name="robots" content="noindex"/></head><body><div class="lp-post lp-op" id="p10"><button class="lp-pmbtn" data-pm="10" data-t="10" data-b="general" data-op="1"></button></div></body></html>"#;
         assert!(!is_soft_404(noindex_with_valid_post));
 
+        let post_mentioning_fallback_marker = r#"<!DOCTYPE html><html><body><div class="lp-post lp-op" id="p42"><div class="lp-info"><span class="lp-name">Anonymous</span><button class="lp-pmbtn" data-pm="42" data-t="42" data-b="technology" data-op="1"></button></div><blockquote class="lp-msg">Debug log: NEXT_HTTP_ERROR_FALLBACK;404 appeared in Next.js</blockquote></div></body></html>"#;
+        assert!(
+            !is_soft_404(post_mentioning_fallback_marker),
+            "valid thread post mentioning NEXT_HTTP_ERROR_FALLBACK;404 must not trigger soft-404"
+        );
+        let parsed = parse_umi_galaxy_thread(
+            post_mentioning_fallback_marker,
+            &SiteId::umi_galaxy(),
+            "technology",
+            42,
+        )
+        .expect("thread mentioning fallback marker should parse cleanly");
+        assert_eq!(parsed.posts.len(), 1);
+
         let err = parse_umi_galaxy_thread(ppr_404, &SiteId::umi_galaxy(), "technology", 999999)
             .expect_err("soft-404 must return ApiError::NotFound");
         assert!(err.is_not_found(), "expected NotFound, got: {err}");
+    }
+
+    #[test]
+    fn test_sanitize_umi_media_url_rejects_third_party_and_dangerous_schemes() {
+        // Legitimate Umi Galaxy CDN, origin, and single-slash relative paths are accepted.
+        assert_eq!(
+            sanitize_umi_media_url("  https://media.umigalaxy.com/tech/abc/1798773153148.webp  ")
+                .as_deref(),
+            Some("https://media.umigalaxy.com/tech/abc/1798773153148.webp")
+        );
+        assert_eq!(
+            sanitize_umi_media_url("HTTPS://MEDIA.UMIGALAXY.COM/tech/1.png").as_deref(),
+            Some("HTTPS://MEDIA.UMIGALAXY.COM/tech/1.png")
+        );
+        assert_eq!(
+            sanitize_umi_media_url("https://umigalaxy.com/uploads/1.jpg").as_deref(),
+            Some("https://umigalaxy.com/uploads/1.jpg")
+        );
+        assert_eq!(
+            sanitize_umi_media_url("/media/1798773153148s.webp").as_deref(),
+            Some("/media/1798773153148s.webp")
+        );
+
+        // Untrusted third-party hosts, suffix spoofing, insecure schemes, and protocol-relative URLs are rejected.
+        for bad in [
+            "",
+            "   ",
+            "https://evil.example/track.jpg",
+            "https://umigalaxy.com.evil.com/track.jpg",
+            "https://media.umigalaxy.com.evil.com/track.jpg",
+            "http://media.umigalaxy.com/tech/1.webp",
+            "//media.umigalaxy.com/tech/1.webp",
+            "data:image/png;base64,iVBORw0KGgo=",
+            "javascript:alert(1)",
+            "https://user:pass@media.umigalaxy.com/tech/1.webp",
+            "https://media.umigalaxy.com:8443/tech/1.webp",
+        ] {
+            assert_eq!(
+                sanitize_umi_media_url(bad),
+                None,
+                "untrusted media URL must be rejected: {bad}"
+            );
+        }
+
+        // End-to-end thread + catalog parsing rejects malicious media attributes.
+        let thread_html = r#"<!DOCTYPE html><html><body>
+          <div class="lp-post lp-op" id="p700">
+            <div class="lp-file"
+                 data-gallery-full="https://evil.example/track.jpg"
+                 data-gallery-thumb="data:image/png;base64,AAAA">
+              <a class="lp-thumb" href="https://evil.example/track.jpg">
+                <img src="https://evil.example/thumb.jpg" width="120" height="120"/>
+              </a>
+            </div>
+            <div class="lp-info">
+              <span class="lp-name">Anonymous</span>
+              <button class="lp-pmbtn" data-pm="700" data-t="700" data-b="general" data-op="1"></button>
+            </div>
+            <blockquote class="lp-msg">Malicious media test</blockquote>
+          </div>
+        </body></html>"#;
+        let thread = parse_umi_galaxy_thread(thread_html, &SiteId::umi_galaxy(), "general", 700)
+            .expect("parse thread");
+        assert!(
+            thread.posts[0].attachments.is_empty(),
+            "third-party data-gallery-full / a.lp-thumb[href] must be rejected"
+        );
+
+        let catalog_html = r#"<div class="lp-catalog">
+          <div class="lp-cthread">
+            <a class="lp-cthumb" href="/explore/general/700"
+               data-hover="https://evil.example/full.jpg">
+              <img src="data:image/png;base64,AAAA" width="150" height="150"/>
+            </a>
+            <div class="lp-cmeta">R: <b>1</b> / I: <b>1</b></div>
+            <div class="lp-cmore"><b class="lp-subject">Tracker test</b></div>
+          </div>
+        </div>"#;
+        let cat = parse_umi_galaxy_catalog(catalog_html, &SiteId::umi_galaxy(), "general")
+            .expect("parse catalog");
+        assert_eq!(cat[0].threads[0].image_url_override, None);
+        assert_eq!(cat[0].threads[0].thumb_url_override, None);
+    }
+
+    #[test]
+    fn test_find_matching_span_end_mixed_case() {
+        let html = r#"<span class="spoiler">outer <SPAN>inner</SPAN> tail</span> after"#;
+        let end = find_matching_span_end(html, 0).expect("matching span end");
+        assert_eq!(&html[..end], r#"<span class="spoiler">outer <SPAN>inner</SPAN> tail</span>"#);
     }
 
     #[test]

@@ -43,7 +43,11 @@ pub fn estimate_link_embed_height(
     font_scale: f32,
     for_screenshot: bool,
 ) -> f32 {
-    let scale = font_scale.clamp(0.5, 3.0);
+    let scale = if font_scale.is_finite() {
+        font_scale.clamp(0.5, 3.0)
+    } else {
+        1.0
+    };
     match state {
         LinkEmbedState::Unloaded | LinkEmbedState::Loading | LinkEmbedState::Failed(_) => {
             if for_screenshot {

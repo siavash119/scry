@@ -216,7 +216,8 @@ impl ChanScreenshotJob {
             }
             let mut seen_keys = std::collections::HashSet::new();
             let mut collect_from_post = |post: &crate::model::api::post::Post| {
-                if !target_post_nos.contains(&post.no) {
+                if !target_post_nos.contains(&post.stream_key()) && !target_post_nos.contains(&post.no)
+                {
                     return;
                 }
                 if let Some(clean) = post.clean_com() {
@@ -237,7 +238,7 @@ impl ChanScreenshotJob {
                                 if let Some(data) =
                                     core.link_embed_service.peek_cached(&key, is_private)
                                 {
-                                    cached_embeds.push((post.no, key, data));
+                                    cached_embeds.push((post.stream_key(), key, data));
                                 }
                             }
                             _ => {}
@@ -252,6 +253,11 @@ impl ChanScreenshotJob {
             }
             for item in session.merged_posts() {
                 collect_from_post(&item.post);
+            }
+            for ct in session.cross_threads().values() {
+                for post in &ct.posts {
+                    collect_from_post(post);
+                }
             }
             for (post_no, key, data) in cached_embeds {
                 crate::core::link_embed::hydrate_private_embed_thumbnail(

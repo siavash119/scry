@@ -1423,6 +1423,7 @@ impl PluginCore for HnCore {
                 result,
             } => {
                 let is_private = state.topology.is_tab_private(tab_id);
+                let mut fetched_ok = false;
                 if let Some(sess) = state.tab_mut(tab_id) {
                     sess.is_loading = false;
                     match result {
@@ -1436,11 +1437,16 @@ impl PluginCore for HnCore {
                             sess.listing = Some(page);
                             self.recompute_search_matches(sess);
                             out.badge_updates.push((tab_id, TabBadge::default()));
+                            fetched_ok = true;
                         }
                         Err(e) => {
                             sess.error = Some(e);
                         }
                     }
+                }
+                if fetched_ok && let Some(sess) = state.tab(tab_id) {
+                    let task = self.schedule_autoload_link_embeds_for_tab(tab_id, is_private, sess);
+                    Self::push_task(&mut out.tasks, task);
                 }
             }
             HnMessage::LoadMoreListing(tab_id) => {
@@ -1487,6 +1493,7 @@ impl PluginCore for HnCore {
             }
             HnMessage::MoreStoriesFetched { tab_id, result } => {
                 let is_private = state.topology.is_tab_private(tab_id);
+                let mut fetched_ok = false;
                 if let Some(sess) = state.tab_mut(tab_id) {
                     sess.is_loading_more = false;
                     match result {
@@ -1513,11 +1520,16 @@ impl PluginCore for HnCore {
                             }
                             sess.load_more_focused = false;
                             self.recompute_search_matches(sess);
+                            fetched_ok = true;
                         }
                         Err(e) => {
                             sess.error = Some(e);
                         }
                     }
+                }
+                if fetched_ok && let Some(sess) = state.tab(tab_id) {
+                    let task = self.schedule_autoload_link_embeds_for_tab(tab_id, is_private, sess);
+                    Self::push_task(&mut out.tasks, task);
                 }
             }
             HnMessage::ThreadFetched {
@@ -2705,7 +2717,7 @@ impl PluginCore for HnCore {
         if target_id == "cat:load_more" {
             return self.update(update_ctx, state, HnMessage::LoadMoreListing(tab_id));
         }
-        if let Some(action) = scry_plugin_sdk::decode_link_embed_hint_payload(target_id) {
+        if let Some(action) = scry_plugin_sdk::decode_link_embed_hint_action(target_id, kind) {
             return self.update(
                 update_ctx,
                 state,

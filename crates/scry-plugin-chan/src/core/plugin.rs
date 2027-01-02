@@ -103,6 +103,7 @@ impl ChanCore {
             let is_private = topo.workspace.is_tab_private(tab_id);
             let effective = self.link_embed_mode.effective_for_privacy(is_private);
             if let Some(sess) = tabs.get_mut(tab_id) {
+                sess.clear_link_embed_states();
                 sess.set_effective_link_embed_mode(effective);
             }
         }

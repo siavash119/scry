@@ -56,14 +56,12 @@ async fn test_umi_galaxy_loopback_boards_index_catalog_overboard_thread_304_soft
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let base_url = format!("http://127.0.0.1:{}", addr.port());
-    let base_for_server = base_url.clone();
     let state_bg = Arc::clone(&state);
     let mp4_bytes = minimal_valid_mp4_bytes();
 
     tokio::spawn(async move {
         while let Ok((mut stream, _)) = listener.accept().await {
             let state_req = Arc::clone(&state_bg);
-            let media_base = base_for_server.clone();
             let mp4_data = mp4_bytes.clone();
             tokio::spawn(async move {
                 let mut buf = vec![0u8; 8192];
@@ -211,14 +209,13 @@ async fn test_umi_galaxy_loopback_boards_index_catalog_overboard_thread_304_soft
                     ),
                     "/explore/overboard/catalog" => (
                         "HTTP/1.1 200 OK",
-                        format!(
-                            r#"<!DOCTYPE html><html><body>
+                        r#"<!DOCTYPE html><html><body>
                               <div class="lp-catalog">
                                 <div class="lp-cthread">
                                   <a class="lp-cthumb" href="/explore/technology/3721/av1g"
-                                     data-hover="{media_base}/general/60da0b0ae7b38ac1/1798773153148.webp"
+                                     data-hover="/general/60da0b0ae7b38ac1/1798773153148.webp"
                                      data-hover-w="600" data-hover-h="323">
-                                    <img src="{media_base}/general/60da0b0ae7b38ac1/1798773153148s.webp" width="150" height="81"/>
+                                    <img src="/general/60da0b0ae7b38ac1/1798773153148s.webp" width="150" height="81"/>
                                   </a>
                                   <a class="lp-cboard" href="/explore/technology/catalog">/technology/</a>
                                   <div class="lp-cmeta">R: <b>7</b> / I: <b>2</b></div>
@@ -239,22 +236,21 @@ async fn test_umi_galaxy_loopback_boards_index_catalog_overboard_thread_304_soft
                                 </div>
                               </div>
                             </body></html>"#
-                        ),
+                            .to_string(),
                     ),
                     "/explore/technology/3721" if !soft_404_3721 => (
                         "HTTP/1.1 200 OK",
-                        format!(
-                            r##"<!DOCTYPE html><html><body>
+                        r##"<!DOCTYPE html><html><body>
                               <div hidden id="S:1">
                                 <div class="lp-thread" id="t3721">
                                   <div class="lp-post lp-op" id="p3721">
                                     <div class="lp-file" data-gallery-post="3721"
-                                         data-gallery-full="{media_base}/general/60da0b0ae7b38ac1/1798773153148.webp"
-                                         data-gallery-thumb="{media_base}/general/60da0b0ae7b38ac1/1798773153148s.webp"
+                                         data-gallery-full="/general/60da0b0ae7b38ac1/1798773153148.webp"
+                                         data-gallery-thumb="/general/60da0b0ae7b38ac1/1798773153148s.webp"
                                          data-gallery-name="moved.webp">
-                                      <div class="lp-filetext">File: <a href="{media_base}/general/60da0b0ae7b38ac1/1798773153148.webp">moved.webp</a> (104 KB, 600x323)</div>
-                                      <a class="lp-thumb" href="{media_base}/general/60da0b0ae7b38ac1/1798773153148.webp" data-hover-w="600" data-hover-h="323">
-                                        <img src="{media_base}/general/60da0b0ae7b38ac1/1798773153148s.webp" width="250" height="135"/>
+                                      <div class="lp-filetext">File: <a href="/general/60da0b0ae7b38ac1/1798773153148.webp">moved.webp</a> (104 KB, 600x323)</div>
+                                      <a class="lp-thumb" href="/general/60da0b0ae7b38ac1/1798773153148.webp" data-hover-w="600" data-hover-h="323">
+                                        <img src="/general/60da0b0ae7b38ac1/1798773153148s.webp" width="250" height="135"/>
                                       </a>
                                     </div>
                                     <div class="lp-info">
@@ -275,11 +271,11 @@ async fn test_umi_galaxy_loopback_boards_index_catalog_overboard_thread_304_soft
                               <div hidden id="S:d">
                                 <div class="lp-post lp-reply" id="p3722">
                                   <div class="lp-file" data-gallery-post="3722"
-                                       data-gallery-full="{media_base}/technology/1780111292253.mp4"
+                                       data-gallery-full="/technology/1780111292253.mp4"
                                        data-gallery-name="clip.mp4" data-gallery-video="">
-                                    <div class="lp-filetext">File: <a href="{media_base}/technology/1780111292253.mp4">clip.mp4</a> (24 B, 640x360)</div>
-                                    <a class="lp-thumb" href="{media_base}/technology/1780111292253.mp4">
-                                      <img src="{media_base}/technology/1780111292253s.webp" width="250" height="140"/>
+                                    <div class="lp-filetext">File: <a href="/technology/1780111292253.mp4">clip.mp4</a> (24 B, 640x360)</div>
+                                    <a class="lp-thumb" href="/technology/1780111292253.mp4">
+                                      <img src="/technology/1780111292253s.webp" width="250" height="140"/>
                                     </a>
                                   </div>
                                   <div class="lp-info">
@@ -291,7 +287,7 @@ async fn test_umi_galaxy_loopback_boards_index_catalog_overboard_thread_304_soft
                                 </div>
                               </div>
                             </body></html>"##
-                        ),
+                            .to_string(),
                     ),
                     // Next.js PPR soft-404 (HTTP 200 with NEXT_HTTP_ERROR_FALLBACK;404)
                     "/explore/technology/999999" | "/explore/technology/3721" => (

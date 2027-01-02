@@ -210,6 +210,7 @@ struct LinkEmbedServiceInner {
     timeout: Duration,
     endpoints: LinkEmbedEndpoints,
     rate_limiter: EndpointRateLimiter,
+    disk_cache_lock: Arc<Mutex<()>>,
     public_mem: Mutex<EmbedMemCache>,
     private_mem: Mutex<EmbedMemCache>,
     private_thumbs: Mutex<HashMap<String, Arc<[u8]>>>,
@@ -240,6 +241,7 @@ impl LinkEmbedService {
                 timeout: config.timeout,
                 endpoints: config.endpoints,
                 rate_limiter: config.rate_limiter,
+                disk_cache_lock: Arc::new(Mutex::new(())),
                 public_mem: Mutex::new(EmbedMemCache::default()),
                 private_mem: Mutex::new(EmbedMemCache::default()),
                 private_thumbs: Mutex::new(HashMap::new()),
@@ -319,7 +321,9 @@ impl LinkEmbedService {
         if !is_private && let Some(cache_dir) = self.inner.cache_dir.clone() {
             let ck = cache_key.clone();
             let ttl_secs = self.inner.ttl_secs;
+            let disk_lock = Arc::clone(&self.inner.disk_cache_lock);
             let disk_hit = tokio::task::spawn_blocking(move || {
+                let _guard = lock_unpoisoned(&disk_lock);
                 read_disk_cache_entry(&cache_dir, &ck, now, ttl_secs)
             })
             .await
@@ -338,7 +342,11 @@ impl LinkEmbedService {
             LinkEmbedProvider::YouTube => EMBED_YOUTUBE_BUCKET,
             LinkEmbedProvider::X => EMBED_X_BUCKET,
         };
-        let coalesce_key = format!("{}:{}", if is_private { "priv" } else { "pub" }, cache_key);
+        let coalesce_key = if is_private {
+            format!("priv:{captured_gen}:{cache_key}")
+        } else {
+            format!("pub:{cache_key}")
+        };
         let svc = self.clone();
         let owned_key = key.clone();
         let owned_proxy = proxy.clone();
@@ -624,7 +632,9 @@ impl LinkEmbedService {
             let ck = cache_key.clone();
             let max_entries = self.inner.max_entries;
             let data_for_disk = data.clone();
+            let disk_lock = Arc::clone(&self.inner.disk_cache_lock);
             let (persisted, evicted) = tokio::task::spawn_blocking(move || {
+                let _guard = lock_unpoisoned(&disk_lock);
                 write_disk_cache_entry(&cache_dir, &ck, data_for_disk, thumb, now, max_entries)
             })
             .await
@@ -818,6 +828,14 @@ fn entry_stem(cache_key: &str) -> String {
     sha256_hex(cache_key.as_bytes())
 }
 
+fn is_safe_single_filename(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains(['/', '\\'])
+        && Path::new(name).file_name() == Some(std::ffi::OsStr::new(name))
+}
+
 fn read_disk_cache_entry(
     cache_dir: &Path,
     cache_key: &str,
@@ -829,21 +847,28 @@ fn read_disk_cache_entry(
     let raw = std::fs::read(&json_path).ok()?;
     let mut record: DiskEmbedRecord = serde_json::from_slice(&raw).ok()?;
 
+    let safe_thumb_filename = record
+        .thumb_filename
+        .as_deref()
+        .filter(|tf| is_safe_single_filename(tf));
+
     if now_secs.saturating_sub(record.fetched_at_secs) >= ttl_secs {
         let _ = std::fs::remove_file(&json_path);
-        if let Some(ref tf) = record.thumb_filename {
+        if let Some(tf) = safe_thumb_filename {
             let _ = std::fs::remove_file(cache_dir.join(tf));
         }
         return None;
     }
 
-    if let Some(ref tf) = record.thumb_filename {
+    if let Some(tf) = safe_thumb_filename {
         let thumb_path = cache_dir.join(tf);
         if thumb_path.exists() {
             record.data.thumbnail_media_key = Some(MediaKey::Disk(thumb_path));
         } else {
             record.data.thumbnail_media_key = None;
         }
+    } else {
+        record.data.thumbnail_media_key = None;
     }
     Some(record.data)
 }
@@ -956,7 +981,11 @@ fn enforce_disk_cache_cap(cache_dir: &Path, max_entries: usize, keep_stem: &str)
     let mut evicted_stems = Vec::with_capacity(to_remove);
     for meta in records.into_iter().take(to_remove) {
         let _ = std::fs::remove_file(&meta.json_path);
-        if let Some(tf) = meta.thumb_filename {
+        if let Some(tf) = meta
+            .thumb_filename
+            .as_deref()
+            .filter(|name| is_safe_single_filename(name))
+        {
             let _ = std::fs::remove_file(cache_dir.join(tf));
         }
         if let Some(stem) = meta.stem {
@@ -974,7 +1003,7 @@ fn enforce_disk_cache_cap(cache_dir: &Path, max_entries: usize, keep_stem: &str)
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LinkEmbedAction {
     /// Click-to-load or retry resolving an `Unloaded` / `Failed` embed card.
-    Load { key: LinkEmbedKey },
+    Load { key: LinkEmbedKey, raw_url: String },
     /// Primary click on a `Loaded` embed card (YouTube -> `ExternalMediaPlayer`; X -> `XPlugin`).
     OpenPrimary { key: LinkEmbedKey, raw_url: String },
     /// Secondary "Open in Browser" click (`CrossUrlMode::ForceExternal`).
@@ -1027,7 +1056,7 @@ pub fn resolve_embed_browser_url(key: &LinkEmbedKey, raw_url: &str) -> String {
 /// Encodes a [`LinkEmbedAction`] into a deterministic `HintMode` action payload string.
 pub fn encode_link_embed_hint_payload(action: &LinkEmbedAction) -> String {
     match action {
-        LinkEmbedAction::Load { key } => format!("link_embed:load:{}", key.canonical_url),
+        LinkEmbedAction::Load { raw_url, .. } => format!("link_embed:load:{raw_url}"),
         LinkEmbedAction::OpenPrimary { raw_url, .. } => format!("link_embed:primary:{raw_url}"),
         LinkEmbedAction::OpenBrowser { url } => format!("link_embed:browser:{url}"),
     }
@@ -1035,9 +1064,12 @@ pub fn encode_link_embed_hint_payload(action: &LinkEmbedAction) -> String {
 
 /// Decodes a `HintMode` action payload produced by [`encode_link_embed_hint_payload`].
 pub fn decode_link_embed_hint_payload(payload: &str) -> Option<LinkEmbedAction> {
-    if let Some(url) = payload.strip_prefix("link_embed:load:") {
-        let key = LinkEmbedKey::parse(url)?;
-        return Some(LinkEmbedAction::Load { key });
+    if let Some(raw_url) = payload.strip_prefix("link_embed:load:") {
+        let key = LinkEmbedKey::parse(raw_url)?;
+        return Some(LinkEmbedAction::Load {
+            key,
+            raw_url: raw_url.to_string(),
+        });
     }
     if let Some(raw_url) = payload.strip_prefix("link_embed:primary:") {
         let key = LinkEmbedKey::parse(raw_url)?;
@@ -1052,6 +1084,28 @@ pub fn decode_link_embed_hint_payload(payload: &str) -> Option<LinkEmbedAction> 
         });
     }
     None
+}
+
+/// Decodes a `HintMode` target payload produced by [`encode_link_embed_hint_payload`], honoring
+/// [`scry_core::HintActivationKind::Secondary`] by opening the resolved browser URL (preserving
+/// YouTube `&t=` start timestamps) for both unloaded and loaded embed cards.
+pub fn decode_link_embed_hint_action(
+    target_id: &str,
+    kind: scry_core::HintActivationKind,
+) -> Option<LinkEmbedAction> {
+    let action = decode_link_embed_hint_payload(target_id)?;
+    if kind == scry_core::HintActivationKind::Secondary {
+        let url = match action {
+            LinkEmbedAction::Load { key, raw_url }
+            | LinkEmbedAction::OpenPrimary { key, raw_url } => {
+                resolve_embed_browser_url(&key, &raw_url)
+            }
+            LinkEmbedAction::OpenBrowser { url } => url,
+        };
+        Some(LinkEmbedAction::OpenBrowser { url })
+    } else {
+        Some(action)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -1122,6 +1176,8 @@ impl PluginLinkEmbedHost {
 
     pub fn sync_from_context(&mut self, ctx: &crate::profile::PluginContext) {
         self.service = LinkEmbedService::new(Some(ctx.embed_cache_dir.clone()));
+        self.tabs.clear();
+        self.private_generation = self.private_generation.wrapping_add(1);
         self.mode = ctx.link_embed_mode;
         self.proxy_policy = ctx.proxy_policy.clone();
         self.is_sandboxed = ctx.is_sandboxed;
@@ -1150,6 +1206,8 @@ impl PluginLinkEmbedHost {
 
     pub fn sync_profile_paths(&mut self, embed_cache_dir: PathBuf) {
         self.service = LinkEmbedService::new(Some(embed_cache_dir));
+        self.tabs.clear();
+        self.private_generation = self.private_generation.wrapping_add(1);
         self.global_revision = self.global_revision.wrapping_add(1);
     }
 
@@ -1237,7 +1295,10 @@ impl PluginLinkEmbedHost {
                 key: key.clone(),
                 raw_url: raw_url.clone(),
                 state,
-                on_load: Some(map_action(LinkEmbedAction::Load { key: key.clone() })),
+                on_load: Some(map_action(LinkEmbedAction::Load {
+                    key: key.clone(),
+                    raw_url: raw_url.clone(),
+                })),
                 on_primary: Some(map_action(LinkEmbedAction::OpenPrimary {
                     key,
                     raw_url,
@@ -1348,7 +1409,7 @@ impl PluginLinkEmbedHost {
         map_resolved: impl Fn(LinkEmbedResolvedEvent) -> M + Send + Sync + 'static,
     ) -> crate::plugin::PluginTask<M> {
         match action {
-            LinkEmbedAction::Load { key } => {
+            LinkEmbedAction::Load { key, .. } => {
                 if self.effective_mode(is_private) == scry_core::LinkEmbedMode::Off {
                     return crate::plugin::PluginTask::none();
                 }
@@ -1439,6 +1500,9 @@ impl PluginLinkEmbedHost {
         media: &crate::media::MediaStore,
     ) {
         if event.is_private && event.private_generation != self.private_generation {
+            return;
+        }
+        if !self.tabs.contains_key(&event.tab_id) {
             return;
         }
         let ck = event.key.cache_key();
@@ -2146,10 +2210,11 @@ mod tests {
             crate::plugin::CrossUrlMode::ForceExternal
         ));
 
-        // Hint payload round-trip for Load, OpenPrimary, OpenBrowser.
+        // Hint payload round-trip for Load, OpenPrimary, OpenBrowser + Secondary hint activation.
         for act in [
             LinkEmbedAction::Load {
                 key: yt_key.clone(),
+                raw_url: "https://youtu.be/dQw4w9WgXcQ?t=42s".into(),
             },
             LinkEmbedAction::OpenPrimary {
                 key: yt_key,
@@ -2160,7 +2225,18 @@ mod tests {
             },
         ] {
             let encoded = encode_link_embed_hint_payload(&act);
-            assert_eq!(decode_link_embed_hint_payload(&encoded), Some(act));
+            assert_eq!(decode_link_embed_hint_payload(&encoded), Some(act.clone()));
+            assert_eq!(
+                decode_link_embed_hint_action(&encoded, scry_core::HintActivationKind::Primary),
+                Some(act)
+            );
+            assert_eq!(
+                decode_link_embed_hint_action(&encoded, scry_core::HintActivationKind::Secondary),
+                Some(LinkEmbedAction::OpenBrowser {
+                    url: "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s".into(),
+                }),
+                "secondary hint activation must open browser with &t= preserved"
+            );
         }
 
         // Off mode produces empty body_blocks.
@@ -2193,6 +2269,8 @@ mod tests {
         };
 
         // (a) `on_tab_closed(tab_id)` evicts only that tab's embed state without disturbing others.
+        host.set_tab_state(10, false, yt_key.cache_key(), scry_core::LinkEmbedState::Loading);
+        host.set_tab_state(11, false, yt_key.cache_key(), scry_core::LinkEmbedState::Loading);
         host.handle_resolved(
             LinkEmbedResolvedEvent {
                 tab_id: 10,
@@ -2229,6 +2307,39 @@ mod tests {
             "other open tabs must remain undisturbed"
         );
 
+        // (a2) Delivering `handle_resolved` after `on_tab_closed(tab_id)` must NOT resurrect the
+        // closed tab in `self.tabs` or hydrate private bytes into `MediaStore`.
+        let closed_thumb = MediaKey::Ephemeral(format!("embed:thumb:{}", yt_key.cache_key()));
+        lock_unpoisoned(&host.service.inner.private_thumbs).insert(
+            closed_thumb
+                .as_ephemeral_key()
+                .expect("ephemeral key")
+                .to_string(),
+            Arc::from(SAMPLE_JPEG),
+        );
+        host.handle_resolved(
+            LinkEmbedResolvedEvent {
+                tab_id: 10,
+                key: yt_key.clone(),
+                is_private: true,
+                private_generation: host.private_generation,
+                result: Ok(Box::new(make_data(
+                    "Zombie Closed Tab Video",
+                    Some(closed_thumb.clone()),
+                ))),
+            },
+            &media,
+        );
+        assert!(
+            !host.tabs.contains_key(&10),
+            "handle_resolved after on_tab_closed must never re-insert tab_id into host.tabs"
+        );
+        assert!(
+            media.get_private_bytes(&closed_thumb).is_none(),
+            "handle_resolved after on_tab_closed must never hydrate closed tab thumbnails into MediaStore"
+        );
+        lock_unpoisoned(&host.service.inner.private_thumbs).clear();
+
         // (b) Stale private `LinkEmbedResolvedEvent` from before `on_all_private_closed()` is
         // ignored and never repopulates `self.tabs` or `MediaStore`.
         let stale_gen = host.private_generation;
@@ -2241,6 +2352,7 @@ mod tests {
                 .to_string(),
             Arc::from(SAMPLE_JPEG),
         );
+        host.set_tab_state(20, true, yt_key.cache_key(), scry_core::LinkEmbedState::Loading);
         host.handle_resolved(
             LinkEmbedResolvedEvent {
                 tab_id: 20,
@@ -2299,6 +2411,7 @@ mod tests {
         );
 
         // Fresh private completion matching the new `private_generation` is accepted normally.
+        host.set_tab_state(21, true, yt_key.cache_key(), scry_core::LinkEmbedState::Loading);
         host.handle_resolved(
             LinkEmbedResolvedEvent {
                 tab_id: 21,
@@ -2417,6 +2530,85 @@ mod tests {
         assert_eq!(
             svc.peek_private_thumbnail_bytes(thumb_key).as_deref(),
             Some(SAMPLE_JPEG)
+        );
+    }
+
+    #[test]
+    fn test_disk_cache_rejects_path_traversal_thumb_filename() {
+        let sandbox = scry_core::TestSandbox::new("link_embed_thumb_traversal");
+        let cache_dir = sandbox.join("embed_cache");
+        std::fs::create_dir_all(&cache_dir).expect("create cache dir");
+
+        let outside_file = sandbox.join("escape.jpg");
+        std::fs::write(&outside_file, SAMPLE_JPEG).expect("write outside sentinel");
+
+        let key = LinkEmbedKey::parse("https://youtu.be/dQw4w9WgXcQ").expect("yt key");
+        let ck = key.cache_key();
+        let stem = entry_stem(&ck);
+        let json_path = cache_dir.join(format!("{stem}.json"));
+
+        let base_data = LinkEmbedData {
+            provider: LinkEmbedProvider::YouTube,
+            canonical_url: key.canonical_url.clone(),
+            display_url: key.canonical_url.clone(),
+            title: "Crafted".into(),
+            author_name: "Author".into(),
+            author_handle: None,
+            body_text: None,
+            timestamp_label: None,
+            thumbnail_url: None,
+            thumbnail_media_key: None,
+        };
+
+        // 1. Fresh record with traversal `thumb_filename` must NOT expose outside file.
+        let now = unix_now_secs();
+        let fresh_rec = DiskEmbedRecord {
+            fetched_at_secs: now,
+            fetched_at_micros: 0,
+            data: base_data.clone(),
+            thumb_filename: Some("../escape.jpg".to_string()),
+        };
+        write_atomic_0600(&json_path, &serde_json::to_vec(&fresh_rec).expect("ser"))
+            .expect("write fresh crafted json");
+        let loaded = read_disk_cache_entry(&cache_dir, &ck, now, 3600).expect("record loads");
+        assert!(
+            loaded.thumbnail_media_key.is_none(),
+            "traversal thumb_filename must be rejected and not exposed as MediaKey::Disk"
+        );
+        assert!(outside_file.exists(), "outside file must remain untouched");
+
+        // 2. Expired record with traversal `thumb_filename` must NOT delete outside file.
+        let expired_rec = DiskEmbedRecord {
+            fetched_at_secs: 1,
+            fetched_at_micros: 0,
+            data: base_data.clone(),
+            thumb_filename: Some("../escape.jpg".to_string()),
+        };
+        write_atomic_0600(&json_path, &serde_json::to_vec(&expired_rec).expect("ser"))
+            .expect("write expired crafted json");
+        assert!(read_disk_cache_entry(&cache_dir, &ck, now, 60).is_none());
+        assert!(
+            outside_file.exists(),
+            "expired record with traversal thumb_filename must never delete outside files"
+        );
+
+        // 3. Eviction with traversal `thumb_filename` must NOT delete outside file.
+        write_atomic_0600(&json_path, &serde_json::to_vec(&expired_rec).expect("ser"))
+            .expect("write eviction crafted json");
+        let keep_stem = entry_stem("yt:BBBBBBBBBBB");
+        let keep_json = cache_dir.join(format!("{keep_stem}.json"));
+        let keep_rec = DiskEmbedRecord {
+            fetched_at_secs: now,
+            fetched_at_micros: 0,
+            data: base_data,
+            thumb_filename: None,
+        };
+        write_atomic_0600(&keep_json, &serde_json::to_vec(&keep_rec).expect("ser"))
+            .expect("write keep json");
+        let _ = enforce_disk_cache_cap(&cache_dir, 1, &keep_stem);
+        assert!(
+            outside_file.exists(),
+            "cache eviction with traversal thumb_filename must never delete outside files"
         );
     }
 }

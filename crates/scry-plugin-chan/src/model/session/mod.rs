@@ -173,6 +173,13 @@ impl TabSession {
         &self.link_embed_states
     }
 
+    pub fn clear_link_embed_states(&mut self) {
+        if !self.link_embed_states.is_empty() {
+            self.link_embed_states.clear();
+            self.invalidate_all_layouts();
+        }
+    }
+
     pub fn set_link_embed_state(
         &mut self,
         key: &scry_core::LinkEmbedKey,

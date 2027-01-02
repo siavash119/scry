@@ -1341,6 +1341,10 @@ impl PluginCore for RssCore {
                     sess.archived_media_urls.extend(archived_media_urls);
                 }
                 sess.entries = entries;
+                if let Some(sess) = state.tab(tab_id) {
+                    let task = self.schedule_autoload_link_embeds_for_tab(tab_id, is_priv, sess);
+                    Self::push_task(&mut out.tasks, task);
+                }
             }
             RssMessage::ToggleEntryRead {
                 tab_id,
@@ -2743,7 +2747,7 @@ impl PluginCore for RssCore {
         kind: scry_core::HintActivationKind,
         state: PluginStateRef<'_, Self::Route, Self::TabState>,
     ) -> PluginOutcome<Self::Route, Self::Message> {
-        if let Some(action) = scry_plugin_sdk::decode_link_embed_hint_payload(target_id) {
+        if let Some(action) = scry_plugin_sdk::decode_link_embed_hint_action(target_id, kind) {
             let update_ctx = PluginUpdateContext {
                 active_tab: Some(tab_id),
                 is_private,

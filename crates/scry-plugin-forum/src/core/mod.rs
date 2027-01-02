@@ -3278,7 +3278,7 @@ impl PluginCore for ForumCore {
         if target_id == "cat:load_more" {
             return self.update(update_ctx, state, ForumMessage::LoadNextPage(tab_id));
         }
-        if let Some(action) = scry_plugin_sdk::decode_link_embed_hint_payload(target_id) {
+        if let Some(action) = scry_plugin_sdk::decode_link_embed_hint_action(target_id, kind) {
             return self.update(
                 update_ctx,
                 state,

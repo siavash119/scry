@@ -526,6 +526,7 @@ fn view_youtube_loaded<'a, M: Clone + 'a>(
         .height(Length::Fixed(card_h))
         .padding(Padding::from([0.0, 4.0]))
         .align_y(Alignment::Center)
+        .clip(true)
         .style(move |_| embed_card_surface_style(p, None))
         .boxed();
 
