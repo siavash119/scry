@@ -602,7 +602,12 @@ fn find_html_attr_value(tag_body: &str, target_attr: &str) -> Option<String> {
     None
 }
 
-fn walk_html_element_to_plain_text(el: scraper::ElementRef<'_>, out: &mut String) {
+const MAX_HTML_WALK_DEPTH: usize = 64;
+
+fn walk_html_element_to_plain_text(el: scraper::ElementRef<'_>, out: &mut String, depth: usize) {
+    if depth >= MAX_HTML_WALK_DEPTH {
+        return;
+    }
     let tag = el.value().name();
     if tag.eq_ignore_ascii_case("script") || tag.eq_ignore_ascii_case("style") {
         return;
@@ -626,7 +631,7 @@ fn walk_html_element_to_plain_text(el: scraper::ElementRef<'_>, out: &mut String
     }
     for child in el.children() {
         if let Some(child_el) = scraper::ElementRef::wrap(child) {
-            walk_html_element_to_plain_text(child_el, out);
+            walk_html_element_to_plain_text(child_el, out, depth + 1);
         } else if let scraper::Node::Text(t) = child.value() {
             out.push_str(&t.text);
         }
@@ -658,7 +663,7 @@ pub fn html_to_plain_text(html: &str) -> String {
     };
     let frag = scraper::Html::parse_fragment(&prepared);
     let mut out = String::with_capacity(html.len());
-    walk_html_element_to_plain_text(frag.root_element(), &mut out);
+    walk_html_element_to_plain_text(frag.root_element(), &mut out, 0);
 
     // Normalize whitespace per line and collapse >2 consecutive newlines.
     let mut normalized = String::with_capacity(out.len());
@@ -697,6 +702,22 @@ mod tests {
         assert!(text.contains("• Item 2"));
         assert!(!text.contains("alert"));
         assert!(!text.contains("color:red"));
+    }
+
+    #[test]
+    fn test_html_to_plain_text_caps_deeply_nested_html_without_stack_overflow() {
+        let depth = 5_000;
+        let mut html = String::with_capacity(depth * 11 + 32);
+        html.push_str("<p>outer</p>");
+        for _ in 0..depth {
+            html.push_str("<div>");
+        }
+        html.push_str("deep text");
+        for _ in 0..depth {
+            html.push_str("</div>");
+        }
+        let text = html_to_plain_text(&html);
+        assert!(text.contains("outer"));
     }
 
     #[test]

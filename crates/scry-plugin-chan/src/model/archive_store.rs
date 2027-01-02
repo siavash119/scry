@@ -6,7 +6,10 @@ use chrono::Datelike as _;
 use serde::{Deserialize, Serialize};
 
 use crate::model::api::endpoint::SiteId;
-use crate::model::api::post::{MediaRef, Post, PostAttachment, sanitize_flag_id};
+use crate::model::api::post::{
+    MediaRef, Post, PostAttachment, normalize_dot_ext, sanitize_flag_id,
+    sanitize_media_stem_component,
+};
 use crate::model::api::{parse_thread, IndexPage, Thread};
 use crate::model::db::ArchiveDatabase;
 
@@ -87,50 +90,8 @@ fn sanitize_archive_title_slug(raw: &str) -> String {
         .to_string()
 }
 
-fn sanitize_media_stem_component(raw: &str, fallback: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for ch in raw.chars() {
-        if matches!(
-            ch,
-            '/' | '\\' | '\0' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
-        ) || ch.is_control()
-        {
-            out.push('_');
-        } else {
-            out.push(ch);
-        }
-    }
-    while out.contains("..") {
-        out = out.replace("..", "_");
-    }
-    let trimmed = out.trim().trim_matches('.').trim_matches('_').trim_matches('.');
-    let chosen = if trimmed.is_empty() || !trimmed.chars().any(char::is_alphanumeric) {
-        fallback
-    } else {
-        trimmed
-    };
-    let clean_fallback: String = chosen
-        .chars()
-        .filter(|c| !matches!(c, '/' | '\\' | '\0' | ':' | '*' | '?' | '"' | '<' | '>' | '|') && !c.is_control())
-        .take(160)
-        .collect();
-    let final_stem = clean_fallback.trim().trim_matches('.');
-    if final_stem.is_empty() {
-        "media".to_string()
-    } else {
-        final_stem.to_string()
-    }
-}
-
 fn normalize_attachment_dot_ext(ext: &str) -> String {
-    let trimmed = ext.trim();
-    if trimmed.is_empty() {
-        ".jpg".to_string()
-    } else if trimmed.starts_with('.') {
-        trimmed.to_ascii_lowercase()
-    } else {
-        format!(".{}", trimmed.to_ascii_lowercase())
-    }
+    normalize_dot_ext(ext)
 }
 
 fn utc_ymd_from_timestamp(time: u64) -> (String, String, String) {
@@ -587,7 +548,35 @@ impl ArchiveStore {
     }
 
     pub fn clean_board(board: &str) -> String {
-        board.trim_matches('/').to_lowercase()
+        let trimmed = board.trim().trim_matches('/');
+        let lower = trimmed.to_ascii_lowercase();
+        if !lower.is_empty()
+            && lower.len() <= 64
+            && lower
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+            && lower.chars().any(|c| c.is_ascii_alphanumeric())
+        {
+            return lower;
+        }
+        if lower.contains("..")
+            || lower.contains('/')
+            || lower.contains('\\')
+            || lower.contains(':')
+            || lower.contains('\0')
+        {
+            return "unknown".to_string();
+        }
+        let filtered: String = lower
+            .chars()
+            .filter(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == '_' || *c == '-')
+            .take(64)
+            .collect();
+        if filtered.is_empty() || !filtered.chars().any(|c| c.is_ascii_alphanumeric()) {
+            "unknown".to_string()
+        } else {
+            filtered
+        }
     }
 
     /// Derives the `"YYYY-MM"` year-month string from a Unix timestamp in seconds.
@@ -751,7 +740,8 @@ impl ArchiveStore {
         bytes: &[u8],
     ) -> Result<PathBuf, String> {
         let ext = Self::sniff_media_extension(bytes).unwrap_or(".jpg");
-        let clean_stem = strip_known_thumb_ext(stem_or_filename);
+        let raw_stem = strip_known_thumb_ext(stem_or_filename);
+        let clean_stem = sanitize_media_stem_component(raw_stem, "thumb");
         let dest = thumb_dir.join(format!("{clean_stem}{ext}"));
         self.write_media_file(&dest, bytes)?;
         Ok(dest)
@@ -1158,13 +1148,8 @@ impl ArchiveStore {
             return first.original_filename();
         }
         let tim = post.tim.unwrap_or(post.no);
-        let ext = post.ext.as_deref().unwrap_or(".jpg");
-        let clean_ext = if ext.starts_with('.') {
-            ext.to_string()
-        } else {
-            format!(".{}", ext)
-        };
-        format!("{}{}", tim, clean_ext)
+        let clean_ext = normalize_attachment_dot_ext(post.ext.as_deref().unwrap_or(".jpg"));
+        format!("{tim}{clean_ext}")
     }
 
     /// Formats the archive filename for `(post_no, att)` using `self.naming_config()`.
@@ -1195,7 +1180,15 @@ impl ArchiveStore {
     /// `{storage_dir}/{site_id}/{board}/{year_month}/index/`
     pub fn board_index_media_dir(&self, board: &str, year_month: &str) -> PathBuf {
         let clean = Self::clean_board(board);
-        self.site_root().join(clean).join(year_month).join("index")
+        let clean_ym = {
+            let s = sanitize_single_segment(year_month, 32);
+            if s.is_empty() || s == "." || s == ".." {
+                "1970-01".to_string()
+            } else {
+                s
+            }
+        };
+        self.site_root().join(clean).join(clean_ym).join("index")
     }
 
     /// Returns the dedicated thumbnails directory for board view:
@@ -1219,7 +1212,15 @@ impl ArchiveStore {
     /// Returns the path to a board-level cached JSON file (`{storage_dir}/{site_id}/{board}/{filename}`).
     pub fn cached_file_path(&self, board: &str, filename: &str) -> PathBuf {
         let clean = Self::clean_board(board);
-        self.site_root().join(clean).join(filename)
+        let clean_fname = {
+            let s = sanitize_single_segment(filename, 160);
+            if s.is_empty() || s == "." || s == ".." {
+                "cache.json".to_string()
+            } else {
+                s
+            }
+        };
+        self.site_root().join(clean).join(clean_fname)
     }
 
     pub fn save_cached_file(&self, board: &str, filename: &str, content: &str) {
@@ -3123,5 +3124,106 @@ mod tests {
         assert_eq!(prune.evicted_size, 1);
         assert!(store.find_rolling_thread_dir("g", 2001).is_none());
         assert!(store.find_rolling_thread_dir("g", 2002).is_some());
+    }
+
+    #[test]
+    fn path_traversal_ext_stem_and_board_cannot_escape_storage_dir() {
+        let sandbox = TestSandbox::new("archive_store_path_traversal");
+        let store = ArchiveStore::new(&sandbox);
+
+        // 1. Malicious `ext: "/../../../../../../tmp/evil"` on Post and PostAttachment
+        let malicious_post = Post {
+            no: 42,
+            time: 1_700_000_000,
+            tim: Some(1_700_000_000_123),
+            ext: Some("/../../../../../../tmp/evil".to_string()),
+            name: "Anonymous".to_string(),
+            ..Default::default()
+        };
+        let orig_name = ArchiveStore::post_original_filename(&malicious_post);
+        assert_eq!(orig_name, "1700000000123.bin");
+        assert!(!orig_name.contains('/') && !orig_name.contains(".."));
+
+        let orig_path = store.post_original_path("../../etc", 42, &malicious_post);
+        assert!(
+            orig_path.starts_with(sandbox.path()),
+            "post_original_path escaped storage_dir: {orig_path:?}"
+        );
+        assert!(
+            !orig_path
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir)),
+            "post_original_path contained ParentDir: {orig_path:?}"
+        );
+
+        let malicious_att = PostAttachment {
+            index: 0,
+            file_id: "../../escape/file".to_string(),
+            filename: "evil".to_string(),
+            ext: "/../../../../../../tmp/evil".to_string(),
+            mime: None,
+            fsize: 100,
+            w: None,
+            h: None,
+            tn_w: None,
+            tn_h: None,
+            md5: None,
+            sha256: Some("../../escape/sha".to_string()),
+            spoiler: false,
+            remote_url: None,
+            remote_thumb_url: None,
+            thumb: MediaRef::Empty,
+            original: MediaRef::Empty,
+        };
+        let att_orig = malicious_att.original_filename();
+        assert!(att_orig.ends_with(".bin"), "expected .bin fallback: {att_orig}");
+        assert!(!att_orig.contains('/') && !att_orig.contains(".."));
+        let att_thumb = malicious_att.thumb_stem();
+        assert!(!att_thumb.contains('/') && !att_thumb.contains(".."));
+
+        // 2. Malicious `stem_or_filename: "../../escape"` in write_sniffed_thumbnail
+        let thumb_dir = store.site_root().join("g").join("thumbnails");
+        let written = store
+            .write_sniffed_thumbnail(&thumb_dir, "../../escape", VALID_1X1_JPEG)
+            .expect("write_sniffed_thumbnail");
+        assert!(
+            written.starts_with(&thumb_dir),
+            "write_sniffed_thumbnail escaped thumb_dir: {written:?}"
+        );
+        assert!(
+            !written
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir)),
+            "write_sniffed_thumbnail contained ParentDir: {written:?}"
+        );
+
+        // 3. Malicious `board: "../../etc"`, `year_month: "../../etc"`, `filename: "../../passwd"`
+        assert_eq!(ArchiveStore::clean_board("../../etc"), "unknown");
+        assert_eq!(ArchiveStore::clean_board(".."), "unknown");
+        assert_eq!(ArchiveStore::clean_board("g/../../etc"), "unknown");
+        assert_eq!(ArchiveStore::clean_board("/g/"), "g");
+        assert_eq!(ArchiveStore::clean_board("_meta"), "_meta");
+
+        let board_media = store.board_index_media_dir("../../etc", "../../2026-01");
+        assert!(
+            board_media.starts_with(store.site_root()),
+            "board_index_media_dir escaped site_root: {board_media:?}"
+        );
+        assert!(
+            !board_media
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        );
+
+        let cached = store.cached_file_path("../../etc", "../../passwd");
+        assert!(
+            cached.starts_with(store.site_root()),
+            "cached_file_path escaped site_root: {cached:?}"
+        );
+        assert!(
+            !cached
+                .components()
+                .any(|c| matches!(c, std::path::Component::ParentDir))
+        );
     }
 }

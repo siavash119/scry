@@ -10,8 +10,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
-use image::AnimationDecoder;
 use image::codecs::gif::GifDecoder;
+use image::{AnimationDecoder, ImageDecoder};
 use scry_core::{
     EphemeralMediaRole, MediaKey, MediaPinScope, MediaResidencyConfig, MediaResidencyPolicy, TabId,
 };
@@ -26,6 +26,64 @@ pub const MAX_ATLAS_TILE_WIDTH: u32 = 2048;
 
 /// Bounded frame lookahead capacity per active expanded animated GIF stream (`<= 8 MiB` total).
 pub const STREAMING_GIF_RING_FRAMES: usize = 4;
+
+/// Default maximum image width/height (in pixels) accepted by bounded decoders.
+pub const MAX_DECODE_IMAGE_DIM: u32 = 16_384;
+
+/// Default maximum allocation budget (in bytes) accepted by bounded decoders.
+pub const MAX_DECODE_ALLOC_BYTES: u64 = 128 * 1024 * 1024;
+
+/// Maximum CAPTCHA image width/height (in pixels).
+pub const MAX_CAPTCHA_IMAGE_DIM: u32 = 2048;
+
+/// Maximum CAPTCHA image allocation budget (in bytes).
+pub const MAX_CAPTCHA_ALLOC_BYTES: u64 = 16 * 1024 * 1024;
+
+/// Maximum canvas width/height (in pixels) accepted for animated GIF decoding.
+pub const MAX_GIF_CANVAS_DIM: u32 = 4096;
+
+/// Maximum number of frames decoded into an in-memory [`GifAnimation`].
+pub const MAX_GIF_FRAMES: usize = 512;
+
+/// Maximum total decoded RGBA bytes across all frames of an in-memory [`GifAnimation`].
+pub const MAX_GIF_TOTAL_DECODED_BYTES: usize = 64 * 1024 * 1024;
+
+/// Constructs strict [`image::Limits`] capping both width/height and decoded allocation bytes
+/// to prevent decompression / pixel-bomb OOMs on untrusted media.
+pub fn strict_image_limits(max_dim: u32, max_alloc_bytes: u64) -> image::Limits {
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(max_dim);
+    limits.max_image_height = Some(max_dim);
+    limits.max_alloc = Some(max_alloc_bytes);
+    limits
+}
+
+/// Decodes encoded image bytes in memory with strict dimension and allocation limits.
+pub fn decode_image_with_limits(
+    bytes: &[u8],
+    max_dim: u32,
+    max_alloc_bytes: u64,
+) -> Result<image::DynamicImage, String> {
+    let mut reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?;
+    reader.limits(strict_image_limits(max_dim, max_alloc_bytes));
+    reader.decode().map_err(|e| e.to_string())
+}
+
+/// Decodes an image file on disk by sniffing magic bytes with strict dimension and allocation limits.
+pub fn decode_image_from_path_with_limits(
+    path: &Path,
+    max_dim: u32,
+    max_alloc_bytes: u64,
+) -> Result<image::DynamicImage, String> {
+    let mut reader = image::ImageReader::open(path)
+        .map_err(|e| e.to_string())?
+        .with_guessed_format()
+        .map_err(|e| e.to_string())?;
+    reader.limits(strict_image_limits(max_dim, max_alloc_bytes));
+    reader.decode().map_err(|e| e.to_string())
+}
 
 const MAX_DIMENSION_CACHE_ENTRIES: usize = 4096;
 /// Intra-pass coalescing cap (matching 4-tile `CardMediaGrid` bursts); `trim_transient_sources_after_frame`
@@ -283,7 +341,8 @@ pub fn blur_rgba_box(buf: &DecodedRgbaBuffer, bg_surface_rgb: [u8; 3]) -> Vec<u8
 
 /// Decodes encoded image bytes (`PNG`, `JPEG`, `GIF`, `WebP`) in memory into a capped [`DecodedRgbaBuffer`].
 pub fn load_capped_rgba_from_bytes(bytes: &[u8]) -> Option<DecodedRgbaBuffer> {
-    let dyn_img = image::load_from_memory(bytes).ok()?;
+    let dyn_img =
+        decode_image_with_limits(bytes, MAX_DECODE_IMAGE_DIM, MAX_DECODE_ALLOC_BYTES).ok()?;
     let rgba = dyn_img.into_rgba8();
     cap_rgba_buffer(rgba.width(), rgba.height(), rgba.into_raw())
 }
@@ -292,12 +351,7 @@ pub fn load_capped_rgba_from_bytes(bytes: &[u8]) -> Option<DecodedRgbaBuffer> {
 /// trusting the filename extension — handles CDN responses such as Reddit's `?auto=webp` saved
 /// under a `.jpeg` extension.
 fn decode_dynamic_image_from_path(path: &Path) -> Option<image::DynamicImage> {
-    image::ImageReader::open(path)
-        .ok()?
-        .with_guessed_format()
-        .ok()?
-        .decode()
-        .ok()
+    decode_image_from_path_with_limits(path, MAX_DECODE_IMAGE_DIM, MAX_DECODE_ALLOC_BYTES).ok()
 }
 
 /// Decodes an image file on disk into a size-capped [`DecodedRgbaBuffer`].
@@ -356,11 +410,21 @@ impl std::fmt::Debug for GifAnimation {
 }
 
 impl GifAnimation {
-    fn from_raw_frames(raw_frames: Vec<image::Frame>) -> Result<Self, String> {
-        let mut frames = Vec::with_capacity(raw_frames.len());
+    fn from_frames_iter(frames_iter: image::Frames<'_>) -> Result<Self, String> {
+        let mut frames = Vec::new();
         let mut total_duration = Duration::ZERO;
-        for raw in raw_frames {
+        let mut total_bytes = 0usize;
+        for frame_res in frames_iter {
+            if frames.len() >= MAX_GIF_FRAMES {
+                break;
+            }
+            let raw = frame_res.map_err(|e| e.to_string())?;
             let decoded = decode_gif_frame(raw);
+            let next_bytes = total_bytes.saturating_add(decoded.rgba.len());
+            if !frames.is_empty() && next_bytes > MAX_GIF_TOTAL_DECODED_BYTES {
+                break;
+            }
+            total_bytes = next_bytes;
             total_duration += decoded.delay;
             frames.push(decoded);
         }
@@ -373,25 +437,30 @@ impl GifAnimation {
         })
     }
 
+    fn validate_gif_canvas_dims(w: u32, h: u32) -> Result<(), String> {
+        if w == 0 || h == 0 || w > MAX_GIF_CANVAS_DIM || h > MAX_GIF_CANVAS_DIM {
+            return Err(format!(
+                "GIF canvas dimensions {w}x{h} exceed limit {MAX_GIF_CANVAS_DIM}x{MAX_GIF_CANVAS_DIM}"
+            ));
+        }
+        Ok(())
+    }
+
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         let cursor = Cursor::new(bytes);
         let decoder = GifDecoder::new(cursor).map_err(|e| e.to_string())?;
-        let raw_frames = decoder
-            .into_frames()
-            .collect_frames()
-            .map_err(|e| e.to_string())?;
-        Self::from_raw_frames(raw_frames)
+        let (w, h) = decoder.dimensions();
+        Self::validate_gif_canvas_dims(w, h)?;
+        Self::from_frames_iter(decoder.into_frames())
     }
 
     pub fn load_from_file(path: &Path) -> Result<Self, String> {
         let file = File::open(path).map_err(|e| e.to_string())?;
         let reader = BufReader::new(file);
         let decoder = GifDecoder::new(reader).map_err(|e| e.to_string())?;
-        let raw_frames = decoder
-            .into_frames()
-            .collect_frames()
-            .map_err(|e| e.to_string())?;
-        Self::from_raw_frames(raw_frames)
+        let (w, h) = decoder.dimensions();
+        Self::validate_gif_canvas_dims(w, h)?;
+        Self::from_frames_iter(decoder.into_frames())
     }
 
     pub fn byte_len(&self) -> usize {
@@ -1731,7 +1800,14 @@ impl MediaStoreShared {
                 .read()
                 .ok()
                 .and_then(|g| g.get(ephem).cloned())
-                .and_then(|bytes| image::load_from_memory(&bytes).ok()),
+                .and_then(|bytes| {
+                    decode_image_with_limits(
+                        &bytes,
+                        MAX_DECODE_IMAGE_DIM,
+                        MAX_DECODE_ALLOC_BYTES,
+                    )
+                    .ok()
+                }),
             MediaKey::Disk(path) => decode_dynamic_image_from_path(path),
         }?;
         let rgba = decoded.into_rgba8();
@@ -1946,6 +2022,8 @@ impl MediaStoreShared {
                 let file = File::open(path).ok()?;
                 let reader = BufReader::new(file);
                 let dec = GifDecoder::new(reader).ok()?;
+                let (w, h) = dec.dimensions();
+                GifAnimation::validate_gif_canvas_dims(w, h).ok()?;
                 Some(dec.into_frames())
             }
             MediaKey::Ephemeral(ephem) => {
@@ -1955,6 +2033,8 @@ impl MediaStoreShared {
                     .ok()
                     .and_then(|g| g.get(ephem).cloned())?;
                 let dec = GifDecoder::new(Cursor::new(bytes)).ok()?;
+                let (w, h) = dec.dimensions();
+                GifAnimation::validate_gif_canvas_dims(w, h).ok()?;
                 Some(dec.into_frames())
             }
         }
@@ -4757,5 +4837,57 @@ mod tests {
         assert!(!store.is_tiled_size_active(&key, 380, 285));
         let _ = store.purge_cached_media();
         assert_eq!(store.cached_tiled_render_count_for(&key), 0);
+    }
+
+    #[test]
+    fn decode_image_with_limits_rejects_pixel_bomb_png_header_without_oom() {
+        // Minimal PNG signature + IHDR chunk claiming 20_000 x 20_000 RGBA (1.6 GiB raw).
+        let mut png = Vec::new();
+        png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        let mut ihdr_body = Vec::new();
+        ihdr_body.extend_from_slice(b"IHDR");
+        ihdr_body.extend_from_slice(&20_000u32.to_be_bytes()); // width
+        ihdr_body.extend_from_slice(&20_000u32.to_be_bytes()); // height
+        ihdr_body.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA
+        // CRC32 over "IHDR" + 13 data bytes
+        let mut crc: u32 = 0xFFFF_FFFF;
+        for &b in &ihdr_body {
+            crc ^= u32::from(b);
+            for _ in 0..8 {
+                crc = if (crc & 1) != 0 {
+                    (crc >> 1) ^ 0xEDB8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        crc ^= 0xFFFF_FFFF;
+        png.extend_from_slice(&13u32.to_be_bytes());
+        png.extend_from_slice(&ihdr_body);
+        png.extend_from_slice(&crc.to_be_bytes());
+        // Empty IEND
+        png.extend_from_slice(&0u32.to_be_bytes());
+        png.extend_from_slice(b"IEND\xAE\x42\x60\x82");
+
+        let res = decode_image_with_limits(&png, MAX_DECODE_IMAGE_DIM, MAX_DECODE_ALLOC_BYTES);
+        assert!(
+            res.is_err(),
+            "20_000x20_000 PNG pixel bomb must be rejected by decode_image_with_limits"
+        );
+        assert!(
+            load_capped_rgba_from_bytes(&png).is_none(),
+            "load_capped_rgba_from_bytes must reject 20_000x20_000 PNG"
+        );
+
+        // Oversized GIF logical screen descriptor (10_000 x 10_000) must be rejected before frame decode.
+        let mut gif = Vec::new();
+        gif.extend_from_slice(b"GIF89a");
+        gif.extend_from_slice(&10_000u16.to_le_bytes());
+        gif.extend_from_slice(&10_000u16.to_le_bytes());
+        gif.extend_from_slice(&[0x00, 0x00, 0x00, b';']);
+        assert!(
+            GifAnimation::from_bytes(&gif).is_err(),
+            "10_000x10_000 GIF canvas must be rejected by GifAnimation::from_bytes"
+        );
     }
 }

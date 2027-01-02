@@ -2999,14 +2999,20 @@ impl ScopedChanRepo {
 
         if is_raster {
             let decoded = match key {
-                MediaKey::Ephemeral(_) => self
-                    .client
-                    .get_private_media(key)
-                    .and_then(|bytes| image::load_from_memory(&bytes).ok()),
-                MediaKey::Disk(path) => image::ImageReader::open(path)
+                MediaKey::Ephemeral(_) => self.client.get_private_media(key).and_then(|bytes| {
+                    scry_plugin_sdk::media::decode_image_with_limits(
+                        &bytes,
+                        scry_plugin_sdk::media::MAX_DECODE_IMAGE_DIM,
+                        scry_plugin_sdk::media::MAX_DECODE_ALLOC_BYTES,
+                    )
                     .ok()
-                    .and_then(|r| r.with_guessed_format().ok())
-                    .and_then(|r| r.decode().ok()),
+                }),
+                MediaKey::Disk(path) => scry_plugin_sdk::media::decode_image_from_path_with_limits(
+                    path,
+                    scry_plugin_sdk::media::MAX_DECODE_IMAGE_DIM,
+                    scry_plugin_sdk::media::MAX_DECODE_ALLOC_BYTES,
+                )
+                .ok(),
             };
             if let Some(dyn_img) = decoded {
                 let rgba = dyn_img.to_rgba8();

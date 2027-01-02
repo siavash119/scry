@@ -4261,8 +4261,11 @@ impl ChanClient {
                     }
                     self.ingest_response_cookies_from_headers(&img_url, &img_headers, true);
                     let image_bytes = img_bytes_raw.to_vec();
-                    let (width, height) = image::load_from_memory(&image_bytes)
-                        .map(|img| (img.width().max(1), img.height().max(1)))
+                    let (width, height) = image::ImageReader::new(std::io::Cursor::new(&image_bytes))
+                        .with_guessed_format()
+                        .ok()
+                        .and_then(|r| r.into_dimensions().ok())
+                        .map(|(w, h)| (w.max(1), h.max(1)))
                         .unwrap_or((300, 100));
                     let captcha_id =
                         extract_captcha_id_from_redirect_or_cookies(Some(loc_str), &set_cookies);
@@ -4306,8 +4309,11 @@ impl ChanClient {
                 }
                 self.ingest_response_cookies_from_headers(&url, &headers, true);
                 let image_bytes = raw_bytes.to_vec();
-                let (width, height) = image::load_from_memory(&image_bytes)
-                    .map(|img| (img.width().max(1), img.height().max(1)))
+                let (width, height) = image::ImageReader::new(std::io::Cursor::new(&image_bytes))
+                    .with_guessed_format()
+                    .ok()
+                    .and_then(|r| r.into_dimensions().ok())
+                    .map(|(w, h)| (w.max(1), h.max(1)))
                     .unwrap_or((300, 100));
                 let captcha_id = extract_captcha_id_from_redirect_or_cookies(None, &set_cookies);
                 Ok(ImageTextCaptcha {

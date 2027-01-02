@@ -154,13 +154,18 @@ fn extract_iso_country_from_lynx(
 fn extract_sha256_and_ext(path: &str, original_name: &str, mime: Option<&str>) -> (String, String) {
     let clean_path = path.trim().split(['?', '#']).next().unwrap_or("");
     let basename = clean_path.rsplit('/').next().unwrap_or(clean_path);
+    let is_valid_ext = |ex: &str| {
+        (1..=10).contains(&ex.len()) && ex.chars().all(|c| c.is_ascii_alphanumeric())
+    };
     let (stem_raw, path_ext) = match basename.rsplit_once('.') {
-        Some((st, ex)) if !st.is_empty() && !ex.is_empty() => (st, Some(format!(".{}", ex.to_ascii_lowercase()))),
+        Some((st, ex)) if !st.is_empty() && is_valid_ext(ex) => {
+            (st, Some(format!(".{}", ex.to_ascii_lowercase())))
+        }
         _ => (basename, None),
     };
     let orig_ext = original_name
         .rsplit_once('.')
-        .and_then(|(_, ex)| (!ex.is_empty() && ex.len() <= 8).then(|| format!(".{}", ex.to_ascii_lowercase())));
+        .and_then(|(_, ex)| is_valid_ext(ex).then(|| format!(".{}", ex.to_ascii_lowercase())));
     let mime_ext = mime.and_then(|m| match m.trim().to_ascii_lowercase().as_str() {
         "image/jpeg" | "image/jpg" => Some(".jpg".to_string()),
         "image/png" => Some(".png".to_string()),
@@ -1312,4 +1317,28 @@ pub(crate) fn build_lynxchan_delete_multipart_form(
     }
     pairs.push((&target_key, "true"));
     build_lynxchan_multipart_form(&pairs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_sha256_and_ext_rejects_path_traversal_extensions() {
+        let sha = "a".repeat(64);
+        let (id, ext) = extract_sha256_and_ext(
+            &format!("/.media/{sha}./../../../../tmp/evil"),
+            "photo.png/../../evil",
+            Some("image/png"),
+        );
+        assert_eq!(ext, ".png");
+        assert!(!id.contains('/') && !id.contains(".."));
+
+        let (_id2, ext2) = extract_sha256_and_ext(
+            "/.media/abc.bad_ext!@#",
+            "file.very_long_invalid_ext",
+            None,
+        );
+        assert_eq!(ext2, ".jpg");
+    }
 }

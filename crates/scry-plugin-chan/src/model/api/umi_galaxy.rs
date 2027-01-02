@@ -503,10 +503,12 @@ fn extract_tim_from_media_url(url: &str) -> Option<u64> {
     }
 }
 
-/// Finds the byte index just after the matching closing `</span>` for a `<span ...>` starting at `span_start`.
-fn find_matching_span_end(html: &str, span_start: usize) -> Option<usize> {
-    let mut cursor = span_start;
-    let mut depth = 0usize;
+/// Precomputes a map from `<span ...>` start byte index to the byte index just after its matching
+/// closing `</span>` in a single `O(n)` pass.
+fn build_span_match_map(html: &str) -> std::collections::HashMap<usize, usize> {
+    let mut matches = std::collections::HashMap::new();
+    let mut stack: Vec<usize> = Vec::new();
+    let mut cursor = 0usize;
     while let Some(rem) = html.get(cursor..) {
         let next_open = [rem.find("<span"), rem.find("<SPAN")]
             .into_iter()
@@ -520,21 +522,26 @@ fn find_matching_span_end(html: &str, span_start: usize) -> Option<usize> {
             (Some(o), Some(c)) if o < c => {
                 let after = rem.get(o + 5..).unwrap_or("");
                 if after.starts_with(['>', ' ', '\t', '\n', '\r', '/']) {
-                    depth = depth.saturating_add(1);
+                    stack.push(cursor + o);
                 }
                 cursor += o + 5;
             }
             (_, Some(c)) => {
-                depth = depth.saturating_sub(1);
-                cursor += c + 7;
-                if depth == 0 {
-                    return Some(cursor);
+                let end = cursor + c + 7;
+                if let Some(open_pos) = stack.pop() {
+                    matches.insert(open_pos, end);
                 }
+                cursor = end;
             }
-            _ => return None,
+            _ => break,
         }
     }
-    None
+    matches
+}
+
+#[cfg(test)]
+fn find_matching_span_end(html: &str, span_start: usize) -> Option<usize> {
+    build_span_match_map(html).get(&span_start).copied()
 }
 
 fn span_open_tag_has_class(open_tag: &str, target_class: &str) -> bool {
@@ -556,7 +563,11 @@ fn rewrite_span_class<F>(html: &str, target_class: &str, replacer: F) -> String
 where
     F: Fn(&str) -> String,
 {
-    if !html.contains(target_class) {
+    if !html.contains(target_class) || (!html.contains("</span>") && !html.contains("</SPAN>")) {
+        return html.to_string();
+    }
+    let span_ends = build_span_match_map(html);
+    if span_ends.is_empty() {
         return html.to_string();
     }
     let mut out = String::with_capacity(html.len());
@@ -574,7 +585,7 @@ where
         };
         let open_tag = span_rem.get(..=gt_rel).unwrap_or("");
         if span_open_tag_has_class(open_tag, target_class)
-            && let Some(span_end) = find_matching_span_end(html, span_start)
+            && let Some(&span_end) = span_ends.get(&span_start)
             && let Some(inner) = html.get(span_start + gt_rel + 1..span_end.saturating_sub(7))
         {
             if let Some(prefix) = rem.get(..rel_open) {
@@ -627,11 +638,9 @@ where
             .find("</s>")
             .or_else(|| after_open.find("</S>"));
         let Some(close_rel) = close_rel else {
-            if let Some(prefix) = rem.get(..rel_lt + 1 + gt_rel + 1) {
-                out.push_str(prefix);
-            }
-            cursor = inner_start;
-            continue;
+            // No closing `</s>` or `</S>` exists anywhere in the remainder of the string.
+            out.push_str(rem);
+            break;
         };
         if let Some(prefix) = rem.get(..rel_lt) {
             out.push_str(prefix);
@@ -2110,5 +2119,20 @@ mod tests {
         assert_eq!(ct.thumb_url_override, None);
         assert_eq!(ct.time, 0);
         assert!(ct.time_is_bump_fallback);
+    }
+
+    #[test]
+    fn umi_galaxy_comment_normalizer_handles_50kb_unclosed_tags_in_linear_time() {
+        let unclosed_s = "<s>".repeat(17_000);
+        let unclosed_span = "<span class=\"spoiler\">".repeat(2_400);
+
+        let start = std::time::Instant::now();
+        let _ = normalize_umi_galaxy_comment_html(&unclosed_s, &[]);
+        let _ = normalize_umi_galaxy_comment_html(&unclosed_span, &[]);
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_millis(500),
+            "Umi Galaxy HTML normalizer took too long ({elapsed:?}), possible O(n^2) regression"
+        );
     }
 }

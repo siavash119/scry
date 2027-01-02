@@ -210,14 +210,51 @@ pub fn sanitize_flag_id(raw: &str) -> String {
     out.trim_matches('_').to_string()
 }
 
-fn normalize_dot_ext(ext: &str) -> String {
+pub(crate) fn sanitize_media_stem_component(raw: &str, fallback: &str) -> String {
+    let sanitize_once = |s: &str| -> String {
+        let mut out = String::with_capacity(s.len());
+        for ch in s.chars() {
+            if matches!(
+                ch,
+                '/' | '\\' | '\0' | ':' | '*' | '?' | '"' | '<' | '>' | '|'
+            ) || ch.is_control()
+            {
+                out.push('_');
+            } else {
+                out.push(ch);
+            }
+        }
+        while out.contains("..") {
+            out = out.replace("..", "_");
+        }
+        out
+    };
+    let cleaned = sanitize_once(raw);
+    let trimmed = cleaned.trim().trim_matches('.').trim_matches('_').trim_matches('.');
+    let chosen = if trimmed.is_empty() || !trimmed.chars().any(char::is_alphanumeric) {
+        sanitize_once(fallback)
+    } else {
+        trimmed.to_string()
+    };
+    let capped: String = chosen.chars().take(160).collect();
+    let final_stem = capped.trim().trim_matches('.');
+    if final_stem.is_empty() || final_stem == "." || final_stem == ".." {
+        "media".to_string()
+    } else {
+        final_stem.to_string()
+    }
+}
+
+pub(crate) fn normalize_dot_ext(ext: &str) -> String {
     let trimmed = ext.trim();
     if trimmed.is_empty() {
-        ".jpg".to_string()
-    } else if trimmed.starts_with('.') {
-        trimmed.to_ascii_lowercase()
+        return ".jpg".to_string();
+    }
+    let bare = trimmed.strip_prefix('.').unwrap_or(trimmed);
+    if (1..=10).contains(&bare.len()) && bare.chars().all(|c| c.is_ascii_alphanumeric()) {
+        format!(".{}", bare.to_ascii_lowercase())
     } else {
-        format!(".{}", trimmed.to_ascii_lowercase())
+        ".bin".to_string()
     }
 }
 
@@ -290,8 +327,9 @@ impl PostAttachment {
     pub fn from_lynxchan_sha256(spec: LynxChanAttachmentSpec<'_>) -> Self {
         let clean_board = spec.board.trim_matches('/').to_lowercase();
         let dot_ext = normalize_dot_ext(spec.ext);
-        let orig_fname = format!("{}{dot_ext}", spec.sha256);
-        let thumb_stem = format!("t_{}", spec.sha256);
+        let safe_id = sanitize_media_stem_component(spec.sha256, "media");
+        let orig_fname = format!("{safe_id}{dot_ext}");
+        let thumb_stem = format!("t_{safe_id}");
         let fallback_orig = matches!(
             dot_ext.as_str(),
             ".jpg" | ".jpeg" | ".png" | ".gif" | ".webp" | ".bmp"
@@ -299,7 +337,7 @@ impl PostAttachment {
         .then(|| orig_fname.clone());
         Self {
             index: spec.index,
-            file_id: spec.sha256.to_string(),
+            file_id: safe_id.clone(),
             filename: spec.filename.to_string(),
             ext: dot_ext,
             mime: spec.mime,
@@ -309,7 +347,7 @@ impl PostAttachment {
             tn_w: spec.tn_w,
             tn_h: spec.tn_h,
             md5: None,
-            sha256: Some(spec.sha256.to_string()),
+            sha256: Some(safe_id),
             spoiler: spec.spoiler,
             remote_url: Some(spec.remote_url),
             remote_thumb_url: Some(spec.remote_thumb_url),
@@ -332,14 +370,16 @@ impl PostAttachment {
     }
 
     pub fn original_filename(&self) -> String {
-        format!("{}{}", self.file_id, normalize_dot_ext(&self.ext))
+        let safe_id = sanitize_media_stem_component(&self.file_id, "media");
+        format!("{safe_id}{}", normalize_dot_ext(&self.ext))
     }
 
     pub fn thumb_stem(&self) -> String {
+        let safe_id = sanitize_media_stem_component(&self.file_id, "media");
         if self.sha256.is_some() {
-            format!("t_{}", self.file_id)
+            format!("t_{safe_id}")
         } else {
-            format!("{}s", self.file_id)
+            format!("{safe_id}s")
         }
     }
 
@@ -2233,32 +2273,37 @@ pub fn extract_html_quote_targets(raw_html: &str) -> Vec<QuoteLinkTarget> {
     out
 }
 
-fn find_matching_span_end(html: &str, open_span_start: usize) -> Option<usize> {
-    let mut depth = 0usize;
-    let mut i = open_span_start;
+fn build_span_match_map(html: &str) -> std::collections::HashMap<usize, usize> {
+    let mut matches = std::collections::HashMap::new();
+    let mut stack: Vec<usize> = Vec::new();
     let bytes = html.as_bytes();
+    let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i] == b'<' {
             let rem = html.get(i..).unwrap_or("");
-            if rem.starts_with("<span ") || rem.starts_with("<span>") || rem.starts_with("<SPAN ") || rem.starts_with("<SPAN>") {
-                depth += 1;
+            if rem.starts_with("<span ")
+                || rem.starts_with("<span>")
+                || rem.starts_with("<SPAN ")
+                || rem.starts_with("<SPAN>")
+            {
+                stack.push(i);
                 if let Some(gt) = rem.find('>') {
                     i += gt + 1;
                     continue;
                 }
+                break;
             } else if rem.starts_with("</span>") || rem.starts_with("</SPAN>") {
-                depth = depth.saturating_sub(1);
-                i += 7;
-                if depth == 0 {
-                    return Some(i);
+                let end = i + 7;
+                if let Some(open_pos) = stack.pop() {
+                    matches.insert(open_pos, end);
                 }
+                i = end;
                 continue;
             }
         }
-        let ch_len = html.get(i..).and_then(|s| s.chars().next()).map_or(1, char::len_utf8);
-        i += ch_len;
+        i += 1;
     }
-    None
+    matches
 }
 
 fn unmangle_lynxchan_urls_in_html(html: &str) -> String {
@@ -2321,7 +2366,11 @@ fn rewrite_span_with_class(
     class_token: &str,
     mut transform: impl FnMut(&str, &str) -> String,
 ) -> String {
-    if !html.contains(class_token) {
+    if !html.contains(class_token) || (!html.contains("</span>") && !html.contains("</SPAN>")) {
+        return html.to_string();
+    }
+    let span_ends = build_span_match_map(html);
+    if span_ends.is_empty() {
         return html.to_string();
     }
     let mut out = String::with_capacity(html.len() + 16);
@@ -2346,7 +2395,7 @@ fn rewrite_span_with_class(
         };
         let class_attr = extract_span_attr(open_tag, "class").unwrap_or("");
         let has_class = class_attr.split_whitespace().any(|c| c == class_token);
-        if has_class && let Some(span_end) = find_matching_span_end(html, span_start) {
+        if has_class && let Some(&span_end) = span_ends.get(&span_start) {
             if let Some(prefix) = rem.get(..rel_span) {
                 out.push_str(prefix);
             }
@@ -2422,12 +2471,26 @@ fn rewrite_html_tag_pair(
                 .get(tag_len)
                 .is_some_and(|b| *b == b'>' || b.is_ascii_whitespace());
 
-        if matches_tag
-            && let Some(rel_gt) = after_lt.find('>')
-            && let inner_start = abs_start + 1 + rel_gt + 1
-            && let Some(inner_rem) = html.get(inner_start..)
-            && let Some(rel_close) = find_ascii_ci(inner_rem, &close_needle)
-        {
+        if matches_tag {
+            let Some(rel_gt) = after_lt.find('>') else {
+                if let Some(tail) = html.get(abs_start..) {
+                    out.push_str(tail);
+                }
+                break;
+            };
+            let inner_start = abs_start + 1 + rel_gt + 1;
+            let Some(inner_rem) = html.get(inner_start..) else {
+                if let Some(tail) = html.get(abs_start..) {
+                    out.push_str(tail);
+                }
+                break;
+            };
+            let Some(rel_close) = find_ascii_ci(inner_rem, &close_needle) else {
+                if let Some(tail) = html.get(abs_start..) {
+                    out.push_str(tail);
+                }
+                break;
+            };
             let inner = inner_rem.get(..rel_close).unwrap_or("");
             out.push_str(&transform(inner));
             cursor = inner_start + rel_close + close_needle.len();
@@ -2471,7 +2534,8 @@ fn rewrite_4chan_spoiler_and_code_tags(formatted: &str) -> String {
 pub fn sanitize_markup_for_lynxchan(raw_html: &str) -> String {
     let mut current = unmangle_lynxchan_urls_in_html(raw_html);
 
-    if current.contains("katex") {
+    if current.contains("katex") && (current.contains("</span>") || current.contains("</SPAN>")) {
+        let span_ends = build_span_match_map(&current);
         let mut collapsed = String::with_capacity(current.len());
         let mut cursor = 0usize;
         while let Some(rem) = current.get(cursor..) {
@@ -2483,7 +2547,7 @@ pub fn sanitize_markup_for_lynxchan(raw_html: &str) -> String {
             if let Some(prefix) = rem.get(..rel_katex) {
                 collapsed.push_str(prefix);
             }
-            if let Some(span_end) = find_matching_span_end(&current, span_start)
+            if let Some(&span_end) = span_ends.get(&span_start)
                 && let Some(subtree) = current.get(span_start..span_end)
             {
                 if let Some(ann_pos) = subtree.find("<annotation")
@@ -2510,7 +2574,10 @@ pub fn sanitize_markup_for_lynxchan(raw_html: &str) -> String {
         current = collapsed;
     }
 
-    if current.contains("aria-hidden=\"true\"") {
+    if current.contains("aria-hidden=\"true\"")
+        && (current.contains("</span>") || current.contains("</SPAN>"))
+    {
+        let span_ends = build_span_match_map(&current);
         let mut stripped = String::with_capacity(current.len());
         let mut cursor = 0usize;
         while let Some(rem) = current.get(cursor..) {
@@ -2520,12 +2587,15 @@ pub fn sanitize_markup_for_lynxchan(raw_html: &str) -> String {
             };
             let span_start = cursor + rel_span;
             let span_rem = current.get(span_start..).unwrap_or("");
-            let open_tag_end = span_rem.find('>').unwrap_or(0);
+            let Some(open_tag_end) = span_rem.find('>') else {
+                stripped.push_str(rem);
+                break;
+            };
             let open_tag = span_rem
                 .get(..=open_tag_end.min(span_rem.len().saturating_sub(1)))
                 .unwrap_or("");
             if open_tag.contains("aria-hidden=\"true\"")
-                && let Some(span_end) = find_matching_span_end(&current, span_start)
+                && let Some(&span_end) = span_ends.get(&span_start)
             {
                 if let Some(prefix) = rem.get(..rel_span) {
                     stripped.push_str(prefix);
@@ -2658,12 +2728,21 @@ fn is_known_html_tag_name(name: &str) -> bool {
     )
 }
 
-fn html_tag_len_at(rem: &str) -> Option<usize> {
+fn html_tag_len_at(rem: &str, no_comment_close: &mut bool) -> Option<usize> {
     if !rem.starts_with('<') {
         return None;
     }
     if rem.starts_with("<!--") {
-        return rem.find("-->").map(|idx| idx + 3);
+        if *no_comment_close {
+            return None;
+        }
+        return match rem.find("-->") {
+            Some(idx) => Some(idx + 3),
+            None => {
+                *no_comment_close = true;
+                None
+            }
+        };
     }
     let after_lt = rem.get(1..)?;
     let (slash_len, name_src) = match after_lt.strip_prefix('/') {
@@ -2738,13 +2817,14 @@ pub fn clean_html_comment(raw: &str) -> String {
 
     let mut out = String::with_capacity(formatted.len());
     let mut cursor = 0usize;
+    let mut no_comment_close = false;
 
     while let Some(rem) = formatted.get(cursor..) {
         if rem.is_empty() {
             break;
         }
         if rem.starts_with('<')
-            && let Some(tag_len) = html_tag_len_at(rem)
+            && let Some(tag_len) = html_tag_len_at(rem, &mut no_comment_close)
         {
             cursor += tag_len;
             continue;
@@ -4646,6 +4726,23 @@ mod tests {
                     post_no: 1529,
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn html_parsers_handle_50kb_unclosed_delimiters_in_linear_time() {
+        let unclosed_s = "<s>".repeat(17_000);
+        let unclosed_span = "<span class=\"spoiler\">".repeat(2_400);
+        let unclosed_comment = "<!--".repeat(13_000);
+
+        let start = std::time::Instant::now();
+        let _ = clean_html_comment(&unclosed_s);
+        let _ = clean_html_comment(&unclosed_span);
+        let _ = clean_html_comment(&unclosed_comment);
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_millis(500),
+            "HTML comment sanitization took too long ({elapsed:?}), possible O(n^2) regression"
         );
     }
 }

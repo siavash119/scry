@@ -62,15 +62,13 @@ impl RedditCommentNode {
     /// Counts this node plus all descendant comments (used for `[+ N hidden replies]` badges).
     pub fn total_descendant_count(&self) -> usize {
         match self {
-            Self::Comment { replies, .. } => {
-                replies
-                    .iter()
-                    .map(|r| match r {
-                        Self::Comment { .. } => 1 + r.total_descendant_count(),
-                        Self::More(m) => usize::try_from(m.count).unwrap_or(1).max(1),
-                    })
-                    .sum()
-            }
+            Self::Comment { replies, .. } => replies.iter().fold(0usize, |acc, r| {
+                let child_count = match r {
+                    Self::Comment { .. } => 1usize.saturating_add(r.total_descendant_count()),
+                    Self::More(m) => usize::try_from(m.count).unwrap_or(1).max(1),
+                };
+                acc.saturating_add(child_count)
+            }),
             Self::More(m) => usize::try_from(m.count).unwrap_or(1).max(1),
         }
     }
@@ -595,4 +593,48 @@ pub fn parse_morechildren_things(root: &Value, base_depth: u16) -> Vec<RedditCom
         }
     }
     roots
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn total_descendant_count_saturates_without_overflow() {
+        let root = RedditCommentNode::Comment {
+            comment: RedditComment {
+                id: "c1".to_string(),
+                fullname: "t1_c1".to_string(),
+                parent_id: "t3_post".to_string(),
+                author: "alice".to_string(),
+                body: "hello".to_string(),
+                score: 1,
+                created_utc: 0,
+                depth: 0,
+                is_submitter: false,
+                stickied: false,
+                distinguished: None,
+                author_flair: None,
+                permalink: String::new(),
+                inline_media: Vec::new(),
+            },
+            replies: vec![
+                RedditCommentNode::More(RedditMoreStub {
+                    id: "m1".to_string(),
+                    parent_id: "t1_c1".to_string(),
+                    depth: 1,
+                    count: u64::MAX,
+                    children_ids: Vec::new(),
+                }),
+                RedditCommentNode::More(RedditMoreStub {
+                    id: "m2".to_string(),
+                    parent_id: "t1_c1".to_string(),
+                    depth: 1,
+                    count: u64::MAX,
+                    children_ids: Vec::new(),
+                }),
+            ],
+        };
+        assert!(root.total_descendant_count() >= 2);
+    }
 }

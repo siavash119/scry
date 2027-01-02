@@ -983,8 +983,18 @@ fn find_markdown_link_label_end(after_bracket: &str) -> Option<usize> {
     None
 }
 
-fn find_markdown_link_url_end(after_mid: &str) -> Option<usize> {
+const MAX_MARKDOWN_LINK_PAREN_DEPTH: usize = 32;
+
+enum MarkdownLinkUrlEnd {
+    Found(usize),
+    /// No closing `)` was seen before `stop_offset` (relative to `after_mid`, either `\n` or EOF).
+    NoCloseParenUntil(usize),
+    Unbalanced,
+}
+
+fn find_markdown_link_url_end(after_mid: &str) -> MarkdownLinkUrlEnd {
     let mut paren_depth = 0usize;
+    let mut saw_close_paren = false;
     let mut chars = after_mid.char_indices().peekable();
     while let Some((idx, ch)) = chars.next() {
         match ch {
@@ -993,18 +1003,34 @@ fn find_markdown_link_url_end(after_mid: &str) -> Option<usize> {
                     let _ = chars.next();
                 }
             }
-            '(' => paren_depth += 1,
+            '(' => {
+                paren_depth += 1;
+                if paren_depth > MAX_MARKDOWN_LINK_PAREN_DEPTH {
+                    return MarkdownLinkUrlEnd::Unbalanced;
+                }
+            }
             ')' => {
+                saw_close_paren = true;
                 if paren_depth == 0 {
-                    return Some(idx);
+                    return MarkdownLinkUrlEnd::Found(idx);
                 }
                 paren_depth -= 1;
             }
-            '\n' => return None,
+            '\n' => {
+                return if saw_close_paren {
+                    MarkdownLinkUrlEnd::Unbalanced
+                } else {
+                    MarkdownLinkUrlEnd::NoCloseParenUntil(idx)
+                };
+            }
             _ => {}
         }
     }
-    None
+    if saw_close_paren {
+        MarkdownLinkUrlEnd::Unbalanced
+    } else {
+        MarkdownLinkUrlEnd::NoCloseParenUntil(after_mid.len())
+    }
 }
 
 fn unescape_markdown_punctuation(input: &str) -> std::borrow::Cow<'_, str> {
@@ -1039,6 +1065,12 @@ fn parse_markdown_inline<Link, F>(
     let mut idx = 0usize;
     let mut text_start = 0usize;
     let mut prev_ch: Option<char> = None;
+    let mut no_spoiler_close = false;
+    let mut no_code_close = false;
+    let mut no_bold_close = false;
+    let mut no_strike_close = false;
+    let mut no_italic_close = false;
+    let mut no_link_close_paren_until = 0usize;
 
     while let Some(rem) = input.get(idx..) {
         if rem.is_empty() {
@@ -1065,123 +1097,162 @@ fn parse_markdown_inline<Link, F>(
         }
 
         // 1. Spoiler: >!hidden text!<
-        if let Some(after_open) = rem.strip_prefix(">!")
-            && let Some(close_rel) = after_open.find("!<")
+        if !no_spoiler_close
+            && let Some(after_open) = rem.strip_prefix(">!")
         {
-            if let Some(prefix) = input.get(text_start..idx) {
-                push_md_text(out, prefix, base_style, base_bold);
-            }
-            if let Some(inner) = after_open.get(..close_rel)
-                && !inner.is_empty()
-            {
-                out.push(RichTextSpan::styled(
-                    inner,
-                    RichTextStyle::Spoiler { revealed: false },
-                ));
-            }
-            idx += 2 + close_rel + 2;
-            text_start = idx;
-            prev_ch = Some('<');
-            continue;
-        }
-
-        // 2. Inline code: `code`
-        if let Some(after_tick) = rem.strip_prefix('`')
-            && let Some(close_rel) = after_tick.find('`')
-            && close_rel > 0
-        {
-            if let Some(prefix) = input.get(text_start..idx) {
-                push_md_text(out, prefix, base_style, base_bold);
-            }
-            if let Some(code_inner) = after_tick.get(..close_rel) {
-                out.push(RichTextSpan::styled(code_inner, RichTextStyle::InlineCode));
-            }
-            idx += 1 + close_rel + 1;
-            text_start = idx;
-            prev_ch = Some('`');
-            continue;
-        }
-
-        // 3. Bold: **text**
-        if let Some(after_stars) = rem.strip_prefix("**")
-            && let Some(close_rel) = after_stars.find("**")
-            && close_rel > 0
-        {
-            if let Some(prefix) = input.get(text_start..idx) {
-                push_md_text(out, prefix, base_style, base_bold);
-            }
-            if let Some(inner) = after_stars.get(..close_rel) {
-                let unescaped = unescape_markdown_punctuation(inner);
-                push_md_text(out, &unescaped, base_style, true);
-            }
-            idx += 2 + close_rel + 2;
-            text_start = idx;
-            prev_ch = Some('*');
-            continue;
-        }
-
-        // 3b. Strikethrough: ~~text~~
-        if let Some(after_tildes) = rem.strip_prefix("~~")
-            && let Some(close_rel) = after_tildes.find("~~")
-            && close_rel > 0
-        {
-            if let Some(prefix) = input.get(text_start..idx) {
-                push_md_text(out, prefix, base_style, base_bold);
-            }
-            if let Some(inner) = after_tildes.get(..close_rel) {
-                let unescaped = unescape_markdown_punctuation(inner);
-                push_md_text(out, &unescaped, RichTextStyle::Muted, base_bold);
-            }
-            idx += 2 + close_rel + 2;
-            text_start = idx;
-            prev_ch = Some('~');
-            continue;
-        }
-
-        // 3c. Italic: *text* (avoiding ** and leading whitespace inside `* `)
-        if let Some(after_star) = rem.strip_prefix('*')
-            && !after_star.starts_with('*')
-            && !after_star.starts_with(char::is_whitespace)
-            && let Some(close_rel) = after_star.find('*')
-            && close_rel > 0
-        {
-            if let Some(prefix) = input.get(text_start..idx) {
-                push_md_text(out, prefix, base_style, base_bold);
-            }
-            if let Some(inner) = after_star.get(..close_rel) {
-                let unescaped = unescape_markdown_punctuation(inner);
-                push_md_text(out, &unescaped, base_style, base_bold);
-            }
-            idx += 1 + close_rel + 1;
-            text_start = idx;
-            prev_ch = Some('*');
-            continue;
-        }
-
-        // 4. Markdown link: [label](url) (rejecting nested/stray brackets and balancing parens in URL)
-        if let Some(after_bracket) = rem.strip_prefix('[')
-            && let Some(mid_rel) = find_markdown_link_label_end(after_bracket)
-            && let Some(after_mid) = after_bracket.get(mid_rel + 2..)
-            && let Some(close_rel) = find_markdown_link_url_end(after_mid)
-        {
-            let label = after_bracket.get(..mid_rel).unwrap_or("");
-            let url = after_mid.get(..close_rel).unwrap_or("").trim();
-            if !label.is_empty() && !url.is_empty() {
-                let label_unescaped = unescape_markdown_punctuation(label);
+            if let Some(close_rel) = after_open.find("!<") {
                 if let Some(prefix) = input.get(text_start..idx) {
                     push_md_text(out, prefix, base_style, base_bold);
                 }
-                if let Some(target) = resolve_link(MarkdownLinkTarget::Url(url)) {
-                    let mut span = RichTextSpan::link(label_unescaped.into_owned(), target);
-                    span.bold = base_bold;
-                    out.push(span);
-                } else {
-                    push_md_text(out, &label_unescaped, base_style, base_bold);
+                if let Some(inner) = after_open.get(..close_rel)
+                    && !inner.is_empty()
+                {
+                    out.push(RichTextSpan::styled(
+                        inner,
+                        RichTextStyle::Spoiler { revealed: false },
+                    ));
                 }
-                idx += 1 + mid_rel + 2 + close_rel + 1;
+                idx += 2 + close_rel + 2;
                 text_start = idx;
-                prev_ch = Some(')');
+                prev_ch = Some('<');
                 continue;
+            }
+            no_spoiler_close = true;
+        }
+
+        // 2. Inline code: `code`
+        if !no_code_close
+            && let Some(after_tick) = rem.strip_prefix('`')
+        {
+            match after_tick.find('`') {
+                Some(close_rel) if close_rel > 0 => {
+                    if let Some(prefix) = input.get(text_start..idx) {
+                        push_md_text(out, prefix, base_style, base_bold);
+                    }
+                    if let Some(code_inner) = after_tick.get(..close_rel) {
+                        out.push(RichTextSpan::styled(code_inner, RichTextStyle::InlineCode));
+                    }
+                    idx += 1 + close_rel + 1;
+                    text_start = idx;
+                    prev_ch = Some('`');
+                    continue;
+                }
+                None => {
+                    no_code_close = true;
+                }
+                Some(_) => {}
+            }
+        }
+
+        // 3. Bold: **text**
+        if !no_bold_close
+            && let Some(after_stars) = rem.strip_prefix("**")
+        {
+            match after_stars.find("**") {
+                Some(close_rel) if close_rel > 0 => {
+                    if let Some(prefix) = input.get(text_start..idx) {
+                        push_md_text(out, prefix, base_style, base_bold);
+                    }
+                    if let Some(inner) = after_stars.get(..close_rel) {
+                        let unescaped = unescape_markdown_punctuation(inner);
+                        push_md_text(out, &unescaped, base_style, true);
+                    }
+                    idx += 2 + close_rel + 2;
+                    text_start = idx;
+                    prev_ch = Some('*');
+                    continue;
+                }
+                None => {
+                    no_bold_close = true;
+                }
+                Some(_) => {}
+            }
+        }
+
+        // 3b. Strikethrough: ~~text~~
+        if !no_strike_close
+            && let Some(after_tildes) = rem.strip_prefix("~~")
+        {
+            match after_tildes.find("~~") {
+                Some(close_rel) if close_rel > 0 => {
+                    if let Some(prefix) = input.get(text_start..idx) {
+                        push_md_text(out, prefix, base_style, base_bold);
+                    }
+                    if let Some(inner) = after_tildes.get(..close_rel) {
+                        let unescaped = unescape_markdown_punctuation(inner);
+                        push_md_text(out, &unescaped, RichTextStyle::Muted, base_bold);
+                    }
+                    idx += 2 + close_rel + 2;
+                    text_start = idx;
+                    prev_ch = Some('~');
+                    continue;
+                }
+                None => {
+                    no_strike_close = true;
+                }
+                Some(_) => {}
+            }
+        }
+
+        // 3c. Italic: *text* (avoiding ** and leading whitespace inside `* `)
+        if !no_italic_close
+            && let Some(after_star) = rem.strip_prefix('*')
+            && !after_star.starts_with('*')
+            && !after_star.starts_with(char::is_whitespace)
+        {
+            match after_star.find('*') {
+                Some(close_rel) if close_rel > 0 => {
+                    if let Some(prefix) = input.get(text_start..idx) {
+                        push_md_text(out, prefix, base_style, base_bold);
+                    }
+                    if let Some(inner) = after_star.get(..close_rel) {
+                        let unescaped = unescape_markdown_punctuation(inner);
+                        push_md_text(out, &unescaped, base_style, base_bold);
+                    }
+                    idx += 1 + close_rel + 1;
+                    text_start = idx;
+                    prev_ch = Some('*');
+                    continue;
+                }
+                None => {
+                    no_italic_close = true;
+                }
+                Some(_) => {}
+            }
+        }
+
+        // 4. Markdown link: [label](url) (rejecting nested/stray brackets and balancing parens in URL)
+        if idx >= no_link_close_paren_until
+            && let Some(after_bracket) = rem.strip_prefix('[')
+            && let Some(mid_rel) = find_markdown_link_label_end(after_bracket)
+            && let Some(after_mid) = after_bracket.get(mid_rel + 2..)
+        {
+            match find_markdown_link_url_end(after_mid) {
+                MarkdownLinkUrlEnd::Found(close_rel) => {
+                    let label = after_bracket.get(..mid_rel).unwrap_or("");
+                    let url = after_mid.get(..close_rel).unwrap_or("").trim();
+                    if !label.is_empty() && !url.is_empty() {
+                        let label_unescaped = unescape_markdown_punctuation(label);
+                        if let Some(prefix) = input.get(text_start..idx) {
+                            push_md_text(out, prefix, base_style, base_bold);
+                        }
+                        if let Some(target) = resolve_link(MarkdownLinkTarget::Url(url)) {
+                            let mut span = RichTextSpan::link(label_unescaped.into_owned(), target);
+                            span.bold = base_bold;
+                            out.push(span);
+                        } else {
+                            push_md_text(out, &label_unescaped, base_style, base_bold);
+                        }
+                        idx += 1 + mid_rel + 2 + close_rel + 1;
+                        text_start = idx;
+                        prev_ch = Some(')');
+                        continue;
+                    }
+                }
+                MarkdownLinkUrlEnd::NoCloseParenUntil(stop_rel) => {
+                    no_link_close_paren_until = idx + 1 + mid_rel + 2 + stop_rel;
+                }
+                MarkdownLinkUrlEnd::Unbalanced => {}
             }
         }
 
@@ -1558,5 +1629,20 @@ mod tests {
 
         let single = truncate_rich_spans_chars(&spans, 1);
         assert_eq!(single, vec![RichTextSpan::plain("…")]);
+    }
+
+    #[test]
+    fn parse_markdown_inline_handles_50kb_unclosed_spoilers_and_links_in_linear_time() {
+        let unclosed_spoilers = ">!".repeat(25_000);
+        let unclosed_links = "[a]((".repeat(10_000);
+
+        let start = std::time::Instant::now();
+        let _ = parse_markdown_spans(&unclosed_spoilers, |_| Option::<SampleLink>::None);
+        let _ = parse_markdown_spans(&unclosed_links, |_| Option::<SampleLink>::None);
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_millis(500),
+            "Markdown inline parser took too long ({elapsed:?}), possible O(n^2) regression"
+        );
     }
 }

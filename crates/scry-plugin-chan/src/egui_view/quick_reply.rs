@@ -1120,13 +1120,17 @@ fn load_png_bytes_to_texture(
     name: String,
     bytes: &[u8],
 ) -> Option<TextureHandle> {
-    let dyn_img = image::load_from_memory(bytes).ok()?;
+    let dyn_img = scry_plugin_sdk::media::decode_image_with_limits(
+        bytes,
+        scry_plugin_sdk::media::MAX_CAPTCHA_IMAGE_DIM,
+        scry_plugin_sdk::media::MAX_CAPTCHA_ALLOC_BYTES,
+    )
+    .ok()?;
     let rgba = dyn_img.into_rgba8();
-    let size = [
-        rgba.width().max(1) as usize,
-        rgba.height().max(1) as usize,
-    ];
-    let color_img = ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+    let capped =
+        scry_plugin_sdk::media::cap_rgba_buffer(rgba.width(), rgba.height(), rgba.into_raw())?;
+    let size = [capped.width.max(1) as usize, capped.height.max(1) as usize];
+    let color_img = ColorImage::from_rgba_unmultiplied(size, &capped.rgba);
     Some(ctx.load_texture(name, color_img, trilinear_mipmap_texture_options()))
 }
 

@@ -363,7 +363,11 @@ pub struct CachedCaptchaHandles {
 }
 
 fn png_bytes_to_handle(bytes: &[u8]) -> iced_image::Handle {
-    if let Ok(dyn_img) = image::load_from_memory(bytes) {
+    if let Ok(dyn_img) = scry_plugin_sdk::media::decode_image_with_limits(
+        bytes,
+        scry_plugin_sdk::media::MAX_CAPTCHA_IMAGE_DIM,
+        scry_plugin_sdk::media::MAX_CAPTCHA_ALLOC_BYTES,
+    ) {
         crate::gui::media::rgba_image_handle_capped(dyn_img.into_rgba8())
     } else {
         crate::gui::media::fallback_transparent_handle()
