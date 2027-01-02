@@ -1,6 +1,6 @@
 use crate::model::api::endpoint::{ChanSite, SiteId};
 use crate::model::api::index::PageThread;
-use crate::model::api::post::{MediaRef, Post};
+use crate::model::api::post::{MediaRef, Post, sanitize_media_stem_component};
 use serde::{Deserialize, Serialize};
 use std::hash::{Hash, Hasher};
 
@@ -137,9 +137,9 @@ impl CatalogThread {
 
     pub fn thumb_stem(&self) -> Option<String> {
         if let Some(ref stem) = self.thumb_stem_override
-            && !stem.is_empty()
+            && !stem.trim().is_empty()
         {
-            return Some(stem.clone());
+            return Some(sanitize_media_stem_component(stem, "thumb"));
         }
         self.tim.map(|t| format!("{t}s"))
     }
@@ -418,5 +418,23 @@ impl CatalogExt for [CatalogPage] {
         self.iter()
             .flat_map(|page| &page.threads)
             .find(|t| t.no == thread_no)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_thread_thumb_stem_sanitizes_traversal_override() {
+        let ct = CatalogThread {
+            thumb_stem_override: Some("../../etc/passwd".to_string()),
+            ..Default::default()
+        };
+        let stem = ct.thumb_stem().expect("sanitized stem");
+        assert!(
+            !stem.contains('/') && !stem.contains('\\') && !stem.contains(".."),
+            "thumb_stem must not allow path traversal: {stem:?}"
+        );
     }
 }

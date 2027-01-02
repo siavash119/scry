@@ -87,7 +87,8 @@ pub fn is_non_public_host_literal(raw_host: &str) -> bool {
     let host = raw_host
         .trim()
         .trim_start_matches('[')
-        .trim_end_matches(']');
+        .trim_end_matches(']')
+        .trim_end_matches('.');
     if host.is_empty() {
         return true;
     }
@@ -346,6 +347,8 @@ pub fn is_non_public_ip(ip: IpAddr) -> bool {
                 || v4.is_documentation()
                 || v4.is_unspecified()
                 || v4.is_multicast()
+                // "This network" 0.0.0.0/8 (RFC 1122 / RFC 6890)
+                || v4.octets()[0] == 0
                 // CGNAT 100.64.0.0/10
                 || (v4.octets()[0] == 100 && (v4.octets()[1] & 0xC0) == 64)
         }
@@ -1723,9 +1726,12 @@ mod tests {
         // Literal private/loopback IPs and localhost are still blocked when allow_loopback_http=false.
         for blocked_url in [
             "http://127.0.0.1:8080/secret",
+            "http://0.1.2.3/secret",
             "http://10.0.0.1/internal",
             "http://[::1]:8080/local",
             "http://localhost:3000/admin",
+            "http://localhost./",
+            "http://metadata.google.internal./",
             "file:///etc/passwd",
         ] {
             let res = build_public_cookieless_client_with_proxy(
@@ -1741,6 +1747,19 @@ mod tests {
                 "PublicCookieless in Manual mode must reject '{blocked_url}'"
             );
         }
+
+        assert!(
+            is_non_public_host_literal("localhost."),
+            "trailing-dot localhost must be non-public"
+        );
+        assert!(
+            is_non_public_host_literal("metadata.google.internal."),
+            "trailing-dot .internal must be non-public"
+        );
+        assert!(
+            is_non_public_ip(IpAddr::V4(Ipv4Addr::new(0, 1, 2, 3))),
+            "0.0.0.0/8 must be non-public"
+        );
 
         // Non-resolvable domain succeeds in building without attempting local DNS resolution!
         let ok = build_public_cookieless_client_with_proxy(

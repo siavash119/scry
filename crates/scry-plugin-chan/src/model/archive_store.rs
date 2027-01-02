@@ -1261,10 +1261,11 @@ impl ArchiveStore {
     }
 
     fn peek_cached_thumb_in_dir(&self, dir: &Path, thumb_stem: &str) -> Option<PathBuf> {
-        let clean = strip_known_thumb_ext(thumb_stem);
-        if clean.is_empty() {
+        let stripped = strip_known_thumb_ext(thumb_stem);
+        if stripped.is_empty() {
             return None;
         }
+        let clean = sanitize_media_stem_component(stripped, "thumb");
         for ext in THUMB_EXTENSIONS {
             let candidate = dir.join(format!("{clean}{ext}"));
             if self.is_cached_media_file(&candidate) {
@@ -1283,10 +1284,11 @@ impl ArchiveStore {
     }
 
     fn probe_thumb_in_dir(&self, dir: &Path, thumb_stem: &str) -> Option<PathBuf> {
-        let clean = strip_known_thumb_ext(thumb_stem);
-        if clean.is_empty() {
+        let stripped = strip_known_thumb_ext(thumb_stem);
+        if stripped.is_empty() {
             return None;
         }
+        let clean = sanitize_media_stem_component(stripped, "thumb");
         for ext in THUMB_EXTENSIONS {
             let candidate = dir.join(format!("{clean}{ext}"));
             if self.is_valid_media(&candidate) {
@@ -3224,6 +3226,17 @@ mod tests {
             !cached
                 .components()
                 .any(|c| matches!(c, std::path::Component::ParentDir))
+        );
+
+        // 4. Malicious `thumb_stem: "../outside"` in probe_thumb_in_dir must not read outside dir
+        let parent_dir = store.site_root().join("probe_parent");
+        let child_dir = parent_dir.join("child");
+        std::fs::create_dir_all(&child_dir).expect("create child dir");
+        std::fs::write(parent_dir.join("outside.jpg"), VALID_1X1_JPEG).expect("write outside jpg");
+        assert_eq!(
+            store.probe_thumb_in_dir(&child_dir, "../outside"),
+            None,
+            "probe_thumb_in_dir must not traverse into parent_dir"
         );
     }
 }

@@ -46,7 +46,12 @@ fn apply_proxy_env_to_command(cmd: &mut Command, policy: &scry_core::ProxyPolicy
 }
 
 fn is_remote_http_url(target: &str) -> bool {
-    target.starts_with("http://") || target.starts_with("https://")
+    target
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case("http://"))
+        || target
+            .get(..8)
+            .is_some_and(|p| p.eq_ignore_ascii_case("https://"))
 }
 
 /// Launcher for opening video, audio, or external media targets in the user's native OS player,
@@ -173,6 +178,19 @@ impl ExternalMediaPlayer {
         let audio_target = audio_path.trim();
         if media_target.is_empty() || audio_target.is_empty() {
             return Err("Media and companion audio paths must not be empty".to_string());
+        }
+        if media_target.chars().any(char::is_control)
+            || audio_target.chars().any(char::is_control)
+        {
+            return Err(
+                "Media and companion audio paths must not contain control characters".to_string(),
+            );
+        }
+        if media_target.contains("://") || audio_target.contains("://") {
+            return Err(
+                "Media and companion audio paths must be local file paths (URI schemes are not allowed)"
+                    .to_string(),
+            );
         }
 
         let mut sound_args: Vec<String> = vec![
@@ -487,29 +505,76 @@ fn resolve_ephemeral_runtime_base_dir() -> PathBuf {
     std::env::temp_dir()
 }
 
-fn create_restricted_dir_0700(dir: &Path) -> Result<(), String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-        let mut builder = std::fs::DirBuilder::new();
-        builder.recursive(true).mode(0o700);
-        builder
-            .create(dir)
-            .map_err(|e| format!("Failed to create restricted directory {}: {e}", dir.display()))?;
-        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+fn create_exclusive_random_dir_0700(
+    base: &Path,
+    prefix: &str,
+    seq_counter: &AtomicU64,
+) -> Result<PathBuf, String> {
+    use std::collections::hash_map::RandomState;
+    use std::hash::BuildHasher;
+
+    if !base.exists() {
+        std::fs::create_dir_all(base)
+            .map_err(|e| format!("Failed to create base directory {}: {e}", base.display()))?;
     }
-    #[cfg(not(unix))]
-    {
-        std::fs::create_dir_all(dir)
-            .map_err(|e| format!("Failed to create directory {}: {e}", dir.display()))?;
+    let pid = std::process::id();
+    const MAX_ATTEMPTS: usize = 8;
+    for attempt in 0..MAX_ATTEMPTS {
+        let seq = seq_counter.fetch_add(1, Ordering::Relaxed);
+        let mut h1 = RandomState::new().build_hasher();
+        h1.write_u64(seq);
+        h1.write_u32(pid);
+        let mut h2 = RandomState::new().build_hasher();
+        h2.write_usize(attempt);
+        h2.write_u64(h1.finish());
+        let suffix = format!("{:016x}{:016x}", h1.finish(), h2.finish());
+        let dir = base.join(format!("{prefix}-{pid}-{suffix}"));
+
+        let create_res = {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                std::fs::DirBuilder::new().mode(0o700).create(&dir)
+            }
+            #[cfg(not(unix))]
+            {
+                std::fs::DirBuilder::new().create(&dir)
+            }
+        };
+        match create_res {
+            Ok(()) => {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    if let Err(e) =
+                        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))
+                    {
+                        let _ = std::fs::remove_dir_all(&dir);
+                        return Err(format!(
+                            "Failed to set 0700 permissions on restricted directory {}: {e}",
+                            dir.display()
+                        ));
+                    }
+                }
+                return Ok(dir);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => {
+                return Err(format!(
+                    "Failed to create restricted directory {}: {e}",
+                    dir.display()
+                ));
+            }
+        }
     }
-    Ok(())
+    Err(format!(
+        "Failed to create unique restricted directory under {} after {MAX_ATTEMPTS} attempts",
+        base.display()
+    ))
 }
 
 fn create_private_ephemeral_dir(base: &Path) -> Result<PathBuf, String> {
-    let dir = base.join(format!("scry-ephemeral-media-{}", std::process::id()));
-    create_restricted_dir_0700(&dir)?;
-    Ok(dir)
+    create_exclusive_random_dir_0700(base, "scry-ephemeral-media", &EPHEMERAL_PLAYER_SEQ)
 }
 
 /// Stages in-memory `PrivateTab` media bytes under an owner-only (`0700`/`0600`) runtime `tmpfs`
@@ -597,9 +662,7 @@ struct TempYtDlpStageDir {
 
 impl TempYtDlpStageDir {
     fn create(base_dir: &Path, is_private: bool) -> Result<Self, String> {
-        let seq = YTDLP_STAGE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = base_dir.join(format!("scry_ytdlp_{}_{}", std::process::id(), seq));
-        create_restricted_dir_0700(&dir)?;
+        let dir = create_exclusive_random_dir_0700(base_dir, "scry_ytdlp", &YTDLP_STAGE_SEQ)?;
         if is_private
             && let Ok(mut guard) = ACTIVE_PRIVATE_YTDLP_DIRS.lock()
         {
@@ -704,8 +767,9 @@ pub fn download_with_yt_dlp_blocking(
 ///   `PrivateTab`s or `<data_dir>/tmp` for regular tabs) cleaned up on completion/drop.
 /// - Injects `0600` Netscape `cookies.txt` when supplied and deletes `cookies.txt` immediately
 ///   after `yt-dlp` exits.
-/// - Passes `--proxy <url>` for `Manual` and `--proxy ""` for `Direct` (omitting `--proxy` for
-///   `System`).
+/// - Propagates proxy settings via child environment variables (`HTTP_PROXY`/`HTTPS_PROXY`/
+///   `ALL_PROXY`/`NO_PROXY`) rather than `--proxy` CLI arguments so credentials never appear in
+///   process command lines (`Direct` clears proxy env vars; `System` inherits the environment).
 /// - Enforces `TestSandbox` isolation (`is_sandboxed == true` blocks non-sandbox executables).
 /// - Verifies the staged media output via [`verify_media_payload`] before returning bytes.
 #[allow(clippy::too_many_arguments)]
@@ -1112,6 +1176,73 @@ mod tests {
             );
             assert!(res.is_none(), "yt-dlp must reject file:// URL");
             assert!(!sentinel.exists(), "yt-dlp must not spawn for rejected URL");
+        }
+    }
+
+    #[test]
+    fn test_is_remote_http_url_case_insensitive_and_play_with_audio_validation() {
+        assert!(is_remote_http_url("http://example.com/a.mp4"));
+        assert!(is_remote_http_url("https://example.com/a.mp4"));
+        assert!(is_remote_http_url("HTTPS://example.com/a.mp4"));
+        assert!(is_remote_http_url("HtTp://example.com/a.mp4"));
+        assert!(!is_remote_http_url("/tmp/video.mp4"));
+
+        let invalid = scry_core::ProxyPolicy::manual("ftp://proxy.local:8080", "");
+        let player = ExternalMediaPlayer::new().with_proxy_policy(invalid);
+        assert!(
+            player.play("HTTPS://example.com/video.mp4", true).is_err(),
+            "uppercase HTTPS:// must be recognized as remote and fail closed on invalid proxy"
+        );
+
+        let clean_player = ExternalMediaPlayer::new();
+        for (media, audio) in [
+            ("/tmp/video.mp4\n--evil", "/tmp/audio.ogg"),
+            ("/tmp/video.mp4", "/tmp/audio.ogg\0bad"),
+            ("https://example.com/v.mp4", "/tmp/audio.ogg"),
+            ("/tmp/video.mp4", "file:///etc/passwd"),
+            ("/tmp/video.mp4", "http://127.0.0.1/a.ogg"),
+        ] {
+            assert!(
+                clean_player
+                    .play_with_audio(media, audio, false, true)
+                    .is_err(),
+                "play_with_audio must reject ({media:?}, {audio:?})"
+            );
+        }
+        assert!(
+            clean_player
+                .play_with_audio("/tmp/video.mp4", "/tmp/audio.ogg", false, true)
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn test_private_ephemeral_and_ytdlp_stage_dirs_are_exclusive_randomized_0700() {
+        let sandbox = scry_core::TestSandbox::new("exclusive_random_0700_dirs");
+        let e1 = create_private_ephemeral_dir(sandbox.path()).expect("ephemeral dir 1");
+        let e2 = create_private_ephemeral_dir(sandbox.path()).expect("ephemeral dir 2");
+        assert_ne!(e1, e2, "ephemeral dirs must have unique randomized names");
+        assert!(e1.is_dir() && e2.is_dir());
+
+        let y1 = TempYtDlpStageDir::create(sandbox.path(), false).expect("ytdlp stage 1");
+        let y2 = TempYtDlpStageDir::create(sandbox.path(), false).expect("ytdlp stage 2");
+        assert_ne!(
+            y1.path, y2.path,
+            "yt-dlp stage dirs must have unique randomized names"
+        );
+        assert!(y1.path.is_dir() && y2.path.is_dir());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            for dir in [&e1, &e2, &y1.path, &y2.path] {
+                let mode = std::fs::metadata(dir)
+                    .expect("metadata")
+                    .permissions()
+                    .mode()
+                    & 0o777;
+                assert_eq!(mode, 0o700, "dir {} must be 0o700", dir.display());
+            }
         }
     }
 }

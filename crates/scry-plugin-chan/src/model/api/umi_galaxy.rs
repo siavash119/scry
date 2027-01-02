@@ -440,17 +440,17 @@ fn infer_mime_for_ext(dot_ext: &str) -> Option<String> {
 fn extract_media_stem_and_ext(url: &str, fallback_name: &str) -> (String, String) {
     let clean = url.trim().split(['?', '#']).next().unwrap_or("");
     let basename = clean.rsplit('/').next().unwrap_or(clean);
+    let is_valid_ext =
+        |ex: &str| (1..=10).contains(&ex.len()) && ex.chars().all(|c| c.is_ascii_alphanumeric());
     let (stem_raw, url_ext) = match basename.rsplit_once('.') {
-        Some((st, ex)) if !st.is_empty() && !ex.is_empty() && ex.len() <= 8 => {
+        Some((st, ex)) if !st.is_empty() && is_valid_ext(ex) => {
             (st, Some(format!(".{}", ex.to_ascii_lowercase())))
         }
         _ => (basename, None),
     };
     let name_ext = fallback_name
         .rsplit_once('.')
-        .and_then(|(_, ex)| {
-            (!ex.is_empty() && ex.len() <= 8).then(|| format!(".{}", ex.to_ascii_lowercase()))
-        });
+        .and_then(|(_, ex)| is_valid_ext(ex).then(|| format!(".{}", ex.to_ascii_lowercase())));
     let dot_ext = url_ext.or(name_ext).unwrap_or_else(|| ".webp".to_string());
 
     let numeric_stem = stem_raw.strip_suffix('s').unwrap_or(stem_raw);
@@ -508,33 +508,36 @@ fn extract_tim_from_media_url(url: &str) -> Option<u64> {
 fn build_span_match_map(html: &str) -> std::collections::HashMap<usize, usize> {
     let mut matches = std::collections::HashMap::new();
     let mut stack: Vec<usize> = Vec::new();
-    let mut cursor = 0usize;
-    while let Some(rem) = html.get(cursor..) {
-        let next_open = [rem.find("<span"), rem.find("<SPAN")]
-            .into_iter()
-            .flatten()
-            .min();
-        let next_close = [rem.find("</span>"), rem.find("</SPAN>")]
-            .into_iter()
-            .flatten()
-            .min();
-        match (next_open, next_close) {
-            (Some(o), Some(c)) if o < c => {
-                let after = rem.get(o + 5..).unwrap_or("");
-                if after.starts_with(['>', ' ', '\t', '\n', '\r', '/']) {
-                    stack.push(cursor + o);
-                }
-                cursor += o + 5;
+    let bytes = html.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            let rem = html.get(i..).unwrap_or("");
+            if rem
+                .get(..5)
+                .is_some_and(|s| s.eq_ignore_ascii_case("<span"))
+                && rem
+                    .as_bytes()
+                    .get(5)
+                    .is_some_and(|b| matches!(b, b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'/'))
+            {
+                stack.push(i);
+                i += 5;
+                continue;
             }
-            (_, Some(c)) => {
-                let end = cursor + c + 7;
+            if rem
+                .get(..7)
+                .is_some_and(|s| s.eq_ignore_ascii_case("</span>"))
+            {
+                let end = i + 7;
                 if let Some(open_pos) = stack.pop() {
                     matches.insert(open_pos, end);
                 }
-                cursor = end;
+                i = end;
+                continue;
             }
-            _ => break,
         }
+        i += 1;
     }
     matches
 }
@@ -2125,14 +2128,44 @@ mod tests {
     fn umi_galaxy_comment_normalizer_handles_50kb_unclosed_tags_in_linear_time() {
         let unclosed_s = "<s>".repeat(17_000);
         let unclosed_span = "<span class=\"spoiler\">".repeat(2_400);
+        let open_spam_then_close = format!("{}</span>", "<span ".repeat(10_000));
 
         let start = std::time::Instant::now();
         let _ = normalize_umi_galaxy_comment_html(&unclosed_s, &[]);
         let _ = normalize_umi_galaxy_comment_html(&unclosed_span, &[]);
+        let map = build_span_match_map(&open_spam_then_close);
+        assert_eq!(map.len(), 1);
         let elapsed = start.elapsed();
         assert!(
             elapsed < std::time::Duration::from_millis(500),
             "Umi Galaxy HTML normalizer took too long ({elapsed:?}), possible O(n^2) regression"
         );
+    }
+
+    #[test]
+    fn extract_media_stem_and_ext_enforces_strict_ascii_alphanumeric_extension() {
+        let (_, ext_ok) = extract_media_stem_and_ext(
+            "https://media.umigalaxy.com/g/1780111292253.WEBM",
+            "fallback.jpg",
+        );
+        assert_eq!(ext_ok, ".webm");
+
+        let (_, ext_bad_chars) = extract_media_stem_and_ext(
+            "https://media.umigalaxy.com/g/1780111292253.jp-g",
+            "fallback.p;ng",
+        );
+        assert_eq!(ext_bad_chars, ".webp");
+
+        let (_, ext_too_long) = extract_media_stem_and_ext(
+            "https://media.umigalaxy.com/g/1780111292253.abcdefghijk",
+            "fallback.12345678901",
+        );
+        assert_eq!(ext_too_long, ".webp");
+
+        let (_, ext_fallback_ok) = extract_media_stem_and_ext(
+            "https://media.umigalaxy.com/g/1780111292253.mp4;evil",
+            "clip.mp4",
+        );
+        assert_eq!(ext_fallback_ok, ".mp4");
     }
 }

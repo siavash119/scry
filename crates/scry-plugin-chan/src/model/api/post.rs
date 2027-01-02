@@ -2406,7 +2406,7 @@ fn rewrite_span_with_class(
             cursor = span_end;
             continue;
         }
-        let advance = rel_span + 6;
+        let advance = rel_span + gt_rel + 1;
         if let Some(prefix) = rem.get(..advance) {
             out.push_str(prefix);
         }
@@ -2603,7 +2603,7 @@ pub fn sanitize_markup_for_lynxchan(raw_html: &str) -> String {
                 cursor = span_end;
                 continue;
             }
-            let advance = rel_span + 6;
+            let advance = rel_span + open_tag_end + 1;
             if let Some(prefix) = rem.get(..advance) {
                 stripped.push_str(prefix);
             }
@@ -4734,11 +4734,24 @@ mod tests {
         let unclosed_s = "<s>".repeat(17_000);
         let unclosed_span = "<span class=\"spoiler\">".repeat(2_400);
         let unclosed_comment = "<!--".repeat(13_000);
+        let unclosed_open_then_spoiler = format!(
+            "{}></span><span aria-hidden=\"true\">drop</span><span class=\"spoiler\">x</span>",
+            "<span ".repeat(10_000)
+        );
 
         let start = std::time::Instant::now();
         let _ = clean_html_comment(&unclosed_s);
         let _ = clean_html_comment(&unclosed_span);
         let _ = clean_html_comment(&unclosed_comment);
+        let sanitized = sanitize_markup_for_lynxchan(&unclosed_open_then_spoiler);
+        assert!(
+            sanitized.contains("[spoiler]x[/spoiler]"),
+            "spoiler span after repeated unclosed <span must still be rewritten"
+        );
+        assert!(
+            !sanitized.contains("drop"),
+            "aria-hidden span after repeated unclosed <span must still be stripped"
+        );
         let elapsed = start.elapsed();
         assert!(
             elapsed < std::time::Duration::from_millis(500),

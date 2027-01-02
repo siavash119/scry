@@ -679,8 +679,9 @@ pub fn persist_file_nonblocking(path: PathBuf, content: String, is_sandboxed: bo
     }
 }
 
-/// Validates that `raw` is a syntactically valid external `http://` or `https://` URL with no
-/// ASCII/Unicode control characters (`\0`, `\r`, `\n`, etc.), returning the trimmed URL string.
+/// Validates that `raw` is a syntactically valid external `http://` or `https://` URL with a
+/// host and no ASCII/Unicode control characters (`\0`, `\r`, `\n`, etc.), returning the
+/// canonicalized URL string.
 pub fn validate_external_http_url(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -697,7 +698,10 @@ pub fn validate_external_http_url(raw: &str) -> Result<String, String> {
             parsed.scheme()
         ));
     }
-    Ok(trimmed.to_string())
+    if parsed.host_str().is_none() {
+        return Err("External URL must include a host".to_string());
+    }
+    Ok(parsed.as_str().to_string())
 }
 
 #[cfg(target_os = "windows")]
@@ -1597,6 +1601,18 @@ mod tests {
         assert_eq!(
             validate_external_http_url("http://127.0.0.1:8080/test").as_deref(),
             Ok("http://127.0.0.1:8080/test")
+        );
+        assert_eq!(
+            validate_external_http_url("HTTPS://Example.COM/hello world").as_deref(),
+            Ok("https://example.com/hello%20world")
+        );
+        assert_eq!(
+            validate_external_http_url("http:example.com/foo").as_deref(),
+            Ok("http://example.com/foo")
+        );
+        assert_eq!(
+            validate_external_http_url("https://example.com").as_deref(),
+            Ok("https://example.com/")
         );
 
         for bad in [
